@@ -1,6 +1,7 @@
 import { createLogger } from '@paymentsim/logger';
 import { createApp } from './app.js';
 import { loadConfig } from './config.js';
+import { createContainer } from './container.js';
 import { createPrismaClient } from './db.js';
 
 /**
@@ -14,7 +15,8 @@ const config = loadConfig();
 const logger = createLogger({ service: 'account', level: config.LOG_LEVEL });
 const prisma = createPrismaClient(config.DATABASE_URL);
 
-const app = createApp({ logger });
+const container = createContainer({ prisma });
+const app = createApp({ logger, container });
 
 const server = app.listen(config.PORT, () => {
   logger.info(`account-service ${config.PORT} portunda çalışıyor`);

@@ -2,6 +2,7 @@ import express from 'express';
 import { pinoHttp } from 'pino-http';
 import { createErrorHandler, notFoundHandler } from './http/errors.js';
 import { createHealthRouter } from './routes/health.routes.js';
+import { createMerchantRouter } from './routes/merchant.routes.js';
 
 /**
  * Express uygulamasını kurar ama DİNLEMEYE BAŞLAMAZ (listen yok).
@@ -10,7 +11,7 @@ import { createHealthRouter } from './routes/health.routes.js';
  * Middleware sırası önemli — istek yukarıdan aşağı akar:
  *   1. istek logu  2. JSON body okuma  3. route'lar  4. 404  5. hata yakalayıcı
  */
-export function createApp({ logger }) {
+export function createApp({ logger, container }) {
   const app = express();
 
   app.disable('x-powered-by'); // "Express kullanıyorum" bilgisini saldırgana verme
@@ -35,6 +36,7 @@ export function createApp({ logger }) {
   app.use(express.json({ limit: '100kb' }));
 
   app.use(createHealthRouter());
+  app.use(createMerchantRouter({ merchantController: container.merchantController }));
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

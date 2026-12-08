@@ -1,3 +1,5 @@
+import { z } from 'zod';
+
 /**
  * Bilerek fırlattığımız, "beklenen" hatalar.
  *
@@ -15,9 +17,12 @@ export class AppError extends Error {
   }
 }
 
-/** Bütün hata cevapları bu tek formatta döner: { "error": { "code", "message" } } */
-function sendError(res, status, code, message) {
-  res.status(status).json({ error: { code, message } });
+/**
+ * Bütün hata cevapları bu tek formatta döner: { "error": { "code", "message" } }
+ * Doğrulama hatalarında hangi alanın neden reddedildiği `details` içinde gelir.
+ */
+function sendError(res, status, code, message, details) {
+  res.status(status).json({ error: { code, message, details } });
 }
 
 /** Hiçbir route eşleşmezse en sona düşen istek buraya gelir. */
@@ -39,7 +44,17 @@ export function createErrorHandler(logger) {
       return sendError(res, err.status, err.code, err.message);
     }
 
-    // 2) express.json()'un fırlattığı hatalar: bunlar İSTEMCİNİN hatası (4xx), bizim değil.
+    // 2) Zod doğrulama hataları: istek kurallara uymuyor → 400
+    //    details örneği: [{ "field": "email", "message": "Geçerli bir e-posta girin" }]
+    if (err instanceof z.ZodError) {
+      const details = err.issues.map((issue) => ({
+        field: issue.path.join('.'),
+        message: issue.message,
+      }));
+      return sendError(res, 400, 'validation_error', 'İstek geçersiz', details);
+    }
+
+    // 3) express.json()'un fırlattığı hatalar: bunlar İSTEMCİNİN hatası (4xx), bizim değil.
     //    Not: err.body ham isteği içerir (kart numarası olabilir) — bu yüzden loglamıyoruz.
     //    `?.` → err null/undefined olsa bile patlamaz, sadece undefined döner
     if (err?.type === 'entity.parse.failed') {
@@ -49,7 +64,7 @@ export function createErrorHandler(logger) {
       return sendError(res, 413, 'payload_too_large', 'İstek gövdesi çok büyük');
     }
 
-    // 3) Beklenmeyen hata: detayını LOGA yaz, dışarıya ASLA gösterme
+    // 4) Beklenmeyen hata: detayını LOGA yaz, dışarıya ASLA gösterme
     //    (stack trace, SQL sorgusu vs. saldırgana bilgi verir)
     logger.error({ err }, 'beklenmeyen hata');
     return sendError(res, 500, 'internal_error', 'Beklenmeyen bir hata oluştu');
