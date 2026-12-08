@@ -1,6 +1,6 @@
 # paymentsim — Mimari Kararlar
 
-TypeScript ile yazılmış, mikroservis mimarisinde bir **ödeme kuruluşu (payment processor) simülasyonu**. Model olarak Stripe / iyzico örnek alınmıştır.
+JavaScript (Node.js) ile yazılmış, mikroservis mimarisinde bir **ödeme kuruluşu (payment processor) simülasyonu**. Model olarak Stripe / iyzico örnek alınmıştır.
 
 > Son güncelleme: 2026-12-08 · Durum: Faz 1 kararları (detaylar dahil) tamamlandı, kodlama başlamadı.
 
@@ -104,7 +104,7 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 - **Topic yapısı:** her servisin kendi event kutusu vardır. Örnek: `payment.events`.
 - **Mesaj key'i:** `paymentIntentId`. Aynı ödemenin mesajları aynı partition'a düşer, böylece sıraları korunur.
 - **Faz 1 akışı:** payment-service `PaymentSucceeded` event'ini yayınlar. account-service bunu dinler ve merchant bakiyesini artırır.
-- **Format:** JSON. Event tipleri `packages/` altındaki ortak pakette tanımlanır ve **Zod** ile çalışma anında doğrulanır.
+- **Format:** JSON. Event şemaları `packages/events` ortak paketinde tanımlanır ve **Zod** ile çalışma anında doğrulanır.
 
 ### 5.3 Güvenilirlik desenleri
 
@@ -120,12 +120,12 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 
 | Konu                            | Seçim                                        | Not                                                                                     |
 | ------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
-| Dil                             | TypeScript                                   |                                                                                         |
+| Dil                             | **JavaScript** (ESM, Node 24)                | Başta TypeScript seçildi; öğrenme yükü nedeniyle JS'e geçildi. Veri kontrolü Zod ile    |
 | Framework                       | **Express 5**                                | NestJS'ten vazgeçildi. async hataları otomatik olarak error middleware'e gider          |
 | Katmanlar                       | `routes → controller → service → repository` | Her katmanın tek görevi var; repository Prisma ile konuşur                              |
 | Doğrulama                       | **Zod**                                      | Hem HTTP istekleri hem Kafka event'leri için                                            |
-| Bağımlılık bağlama              | Elle, servis başına bir `container.ts`       | Ek kütüphane kullanılmaz                                                                |
-| Geliştirme ortamında çalıştırma | **tsx** (watch modu)                         |                                                                                         |
+| Bağımlılık bağlama              | Elle, servis başına bir `container.js`       | Ek kütüphane kullanılmaz                                                                |
+| Geliştirme ortamında çalıştırma | `node --watch` (ek araç gerekmez)            |                                                                                         |
 | Paket yöneticisi                | **pnpm** (`npm i -g pnpm` ile kurulur)       |                                                                                         |
 | Kod kalitesi                    | **ESLint + Prettier**                        |                                                                                         |
 | Versiyon kontrolü               | **Git** (lokal), GitHub sonra                |                                                                                         |
@@ -145,7 +145,8 @@ paymentsim/
 │   ├── account-service/
 │   └── bank-simulator/
 ├── packages/
-│   └── events/            ← ortak event tipleri + Zod şemaları
+│   ├── events/            ← ortak event şemaları (Zod)
+│   └── logger/            ← ortak pino logger
 ├── docker-compose.yml
 ├── pnpm-workspace.yaml
 └── ARCHITECTURE.md

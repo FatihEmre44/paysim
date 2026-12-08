@@ -1,0 +1,17 @@
+{
+  "name": "@paymentsim/account-service",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Merchant'lar, API key'ler ve merchant bakiyeleri",
+  "type": "module",
+  "scripts": {
+    "dev": "node --watch --env-file-if-exists=.env src/main.js",
+    "start": "node --env-file-if-exists=.env src/main.js"
+  },
+  "dependencies": {
+    "@paymentsim/logger": "workspace:*",
+    "express": "^5.3.0",
+    "pino-http": "^11.0.0",
+    "zod": "^4.6.7"
+  }
+}
