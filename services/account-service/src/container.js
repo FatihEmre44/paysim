@@ -1,5 +1,8 @@
+import { createApiKeyController } from './controllers/api-key.controller.js';
 import { createMerchantController } from './controllers/merchant.controller.js';
+import { createApiKeyRepository } from './repositories/api-key.repository.js';
 import { createMerchantRepository } from './repositories/merchant.repository.js';
+import { createApiKeyService } from './services/api-key.service.js';
 import { createMerchantService } from './services/merchant.service.js';
 
 /**
@@ -12,9 +15,15 @@ import { createMerchantService } from './services/merchant.service.js';
  * ve testlerde gerçek veritabanı yerine sahte bir repository verebiliriz.
  */
 export function createContainer({ prisma }) {
+  // merchant kaydı
   const merchantRepository = createMerchantRepository(prisma);
   const merchantService = createMerchantService({ merchantRepository });
   const merchantController = createMerchantController({ merchantService });
 
-  return { merchantController };
+  // API key doğrulama
+  const apiKeyRepository = createApiKeyRepository(prisma);
+  const apiKeyService = createApiKeyService({ apiKeyRepository });
+  const apiKeyController = createApiKeyController({ apiKeyService });
+
+  return { merchantController, apiKeyController };
 }

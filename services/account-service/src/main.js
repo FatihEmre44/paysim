@@ -16,7 +16,7 @@ const logger = createLogger({ service: 'account', level: config.LOG_LEVEL });
 const prisma = createPrismaClient(config.DATABASE_URL);
 
 const container = createContainer({ prisma });
-const app = createApp({ logger, container });
+const app = createApp({ logger, config, container });
 
 const server = app.listen(config.PORT, () => {
   logger.info(`account-service ${config.PORT} portunda çalışıyor`);

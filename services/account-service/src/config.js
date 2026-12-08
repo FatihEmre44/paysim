@@ -14,6 +14,8 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   // Varsayılanı YOK: veritabanı adresi olmadan servis açılmamalı
   DATABASE_URL: z.url(),
+  // Servisler arası gizli parola (/internal/... endpoint'leri için). Kısa olursa tahmin edilebilir.
+  INTERNAL_TOKEN: z.string().min(32, 'INTERNAL_TOKEN en az 32 karakter olmalı'),
 });
 
 export function loadConfig() {
