@@ -6,7 +6,13 @@ import globals from 'globals';
 
 export default tseslint.config(
   {
-    ignores: ['**/node_modules/**', '**/dist/**', '**/coverage/**'],
+    ignores: [
+      '**/node_modules/**',
+      '**/dist/**',
+      '**/coverage/**',
+      // VS Code eklentisinin (GitHub Copilot modernize) kendi dosyaları — bizim kodumuz değil
+      '.github/modernize/**',
+    ],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
