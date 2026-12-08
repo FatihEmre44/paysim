@@ -1,0 +1,80 @@
+# Geliştirme altyapısı: Postgres, Redpanda (+ Console), Redis.
+# Bizim servislerimiz şimdilik burada değil; bilgisayarda `pnpm dev` ile çalışıyorlar.
+#
+# Başlatmak:  docker compose up -d
+# Durdurmak:  docker compose down          (veriler korunur)
+# Sıfırlamak: docker compose down -v       (veriler SİLİNİR, init script yeniden çalışır)
+
+name: paymentsim
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_SUPERUSER}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPERUSER_PASSWORD}
+      # init script'i bu değişkenlerle servis kullanıcılarını oluşturur
+      PAYMENT_DB_PASSWORD: ${PAYMENT_DB_PASSWORD}
+      ACCOUNT_DB_PASSWORD: ${ACCOUNT_DB_PASSWORD}
+      BANK_DB_PASSWORD: ${BANK_DB_PASSWORD}
+    ports:
+      # Bilgisayardaki 5432 portunu yerel bir PostgreSQL kullanıyor, bu yüzden 5433
+      - '5433:5432'
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./infra/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_SUPERUSER} -d postgres']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redpanda:
+    image: docker.redpanda.com/redpandadata/redpanda:v26.3.1
+    command:
+      - redpanda
+      - start
+      # İki dinleyici: container'lar arası (internal) ve bilgisayardan erişim (external)
+      - --kafka-addr=internal://0.0.0.0:9092,external://0.0.0.0:19092
+      - --advertise-kafka-addr=internal://redpanda:9092,external://localhost:19092
+      - --mode=dev-container
+      - --smp=1
+      - --memory=1G
+      - --default-log-level=warn
+    ports:
+      - '19092:19092' # Kafka API (servislerimiz buraya bağlanır)
+      - '9644:9644' # Admin API
+    volumes:
+      - redpanda-data:/var/lib/redpanda/data
+    healthcheck:
+      test: ['CMD-SHELL', 'rpk cluster health | grep -E "Healthy:.+true" || exit 1']
+      interval: 5s
+      timeout: 5s
+      retries: 15
+
+  redpanda-console:
+    image: docker.redpanda.com/redpandadata/console:v3.15.0
+    environment:
+      KAFKA_BROKERS: redpanda:9092
+    ports:
+      - '8080:8080' # Web arayüzü: http://localhost:8080
+    depends_on:
+      redpanda:
+        condition: service_healthy
+
+  redis:
+    image: redis:8-alpine
+    ports:
+      - '6379:6379'
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ['CMD', 'redis-cli', 'ping']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  postgres-data:
+  redpanda-data:
+  redis-data:
