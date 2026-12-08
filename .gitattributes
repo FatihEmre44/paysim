@@ -1,0 +1,2 @@
+# Windows'ta satır sonlarını LF olarak tut (Prettier ile uyumlu)
+* text=auto eol=lf

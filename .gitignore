@@ -1,0 +1,27 @@
+# Bağımlılıklar
+node_modules/
+
+# Build çıktıları
+dist/
+*.tsbuildinfo
+
+# Ortam değişkenleri (şifreler burada durur, git'e girmemeli)
+.env
+.env.*
+!.env.example
+
+# Loglar
+*.log
+npm-debug.log*
+pnpm-debug.log*
+
+# Editör / işletim sistemi
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+
+# Test kapsam raporları
+coverage/

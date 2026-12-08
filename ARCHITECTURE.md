@@ -1,0 +1,181 @@
+# paymentsim — Mimari Kararlar
+
+TypeScript ile yazılmış, mikroservis mimarisinde bir **ödeme kuruluşu (payment processor) simülasyonu**. Model olarak Stripe / iyzico örnek alınmıştır.
+
+> Son güncelleme: 2026-12-08 · Durum: Faz 1 kararları (detaylar dahil) tamamlandı, kodlama başlamadı.
+
+---
+
+## 1. Projenin özeti
+
+Bir merchant (satıcı / üye işyeri) sisteme kayıt olur ve bir API key alır. Müşterisi ödeme yaptığında merchant önce bir **PaymentIntent** (ödeme niyeti) oluşturur, sonra kart bilgisiyle bu niyeti **onaylar (confirm)**. Sistem sahte bankaya (bank-simulator) kartı sorar. Onay gelirse ödeme başarılı olur ve merchant'ın bakiyesi artar. Ret gelirse merchant başka bir kartla yeniden deneyebilir.
+
+- **İş modeli:** Stripe tarzı. Müşterinin hesabı yok, kartla ödüyor. Cüzdan ileride ek bir ödeme yöntemi olarak eklenebilir.
+- **Para birimi:** Sadece TL. Döviz yok.
+
+---
+
+## 2. Servisler
+
+| Servis              | Görevi                                                                                                 | Faz       |
+| ------------------- | ------------------------------------------------------------------------------------------------------ | --------- |
+| **api-gateway**     | Dış dünyanın tek giriş noktası. API key doğrulama, rate limiting, istekleri ilgili servise yönlendirme | 1         |
+| **payment-service** | PaymentIntent'ler, denemeler (attempt), ödeme durum makinesi                                           | 1         |
+| **account-service** | Merchant'lar, API key'ler, merchant bakiyeleri                                                         | 1         |
+| **bank-simulator**  | Kartı çıkaran bankanın taklidi: sahte kartlar, limitler, onay/ret                                      | 1 (basit) |
+| **ledger-service**  | Çift taraflı muhasebe kayıtları                                                                        | 3         |
+| **fraud-service**   | Sahtekârlık kontrolü                                                                                   | 2+        |
+
+**Kural:** Her servisin kendi veritabanı vardır (_database-per-service_). Hiçbir servis başka bir servisin veritabanına doğrudan erişmez.
+
+---
+
+## 3. Faz planı
+
+| Faz   | Kapsam                                                                                                                                                                                   |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **1** | Gateway + payment + account + basit bank-simulator. Merchant kaydı, PaymentIntent (create / confirm / cancel), bakiye güncelleme. Kafka, outbox, idempotency, Redis (cache + rate limit) |
+| **2** | Authorize / capture / void / refund, saga ve telafi işlemleri, settlement (pending → available, T+1), daha gerçekçi bank-simulator (timeout vb.), kart tokenization                      |
+| **3** | Ledger servisi, taksit, abonelik                                                                                                                                                         |
+| **4** | Observability (OpenTelemetry, Grafana), kapsamlı testler, tam docker-compose                                                                                                             |
+
+İleride değerlendirilecek fikirler: cüzdan ile ödeme, webhook ile bildirim, Debezium (CDC), Schema Registry, fraud-service.
+
+---
+
+## 4. Faz 1 — Domain kararları
+
+### 4.1 Merchant
+
+- `POST /merchants` ile kayıt olunur. Cevapta bir **API key** döner.
+- API key veritabanında **hash'lenerek** saklanır, düz metin olarak tutulmaz.
+- Merchant bilgisi, API key ve bakiye **account-service**'te tutulur.
+
+### 4.2 PaymentIntent (iki adımlı ödeme)
+
+1. `POST /payment-intents` → "X TL'lik bir ödeme olacak"
+2. `POST /payment-intents/:id/confirm` → kart bilgisiyle ödemeyi dene
+
+**Durum makinesi:**
+
+```
+POST /payment-intents
+        │
+        ▼
+REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
+        │ confirm
+        ▼
+    PROCESSING  (bankaya soruluyor)
+     │        │
+     ▼        ▼
+ SUCCEEDED   banka reddetti → tekrar REQUIRES_PAYMENT_METHOD
+```
+
+- Ret durumunda aynı intent **başka bir kartla** yeniden denenebilir.
+- Her deneme ayrı bir **attempt** kaydıdır. Bir intent'in birden fazla attempt'i olabilir.
+
+### 4.3 Kart bilgisi
+
+- `confirm` isteğinde kart numarası, son kullanma tarihi ve CVV düz olarak gelir (kartlar sahtedir).
+- payment-service bu bilgiyi bank-simulator'a iletir.
+- Veritabanına **sadece son 4 hane ve kart markası** yazılır. **CVV asla saklanmaz.**
+- Tokenization Faz 2'de eklenecek.
+
+### 4.4 Merchant bakiyesi
+
+- Başarılı ödeme sonrası tutar hemen **available** (kullanılabilir) bakiyeye eklenir.
+- Tabloda baştan `pending` ve `available` diye iki alan bulunur. Settlement (T+1) Faz 2'de devreye girer.
+
+---
+
+## 5. İletişim
+
+### 5.1 Senkron (REST)
+
+| Kimden          | Kime            | Ne için                                                                      |
+| --------------- | --------------- | ---------------------------------------------------------------------------- |
+| merchant        | api-gateway     | Tüm dış istekler (API key ile)                                               |
+| api-gateway     | account-service | API key'in hangi merchant'a ait olduğunu sormak (sonuç Redis'te cache'lenir) |
+| api-gateway     | payment-service | PaymentIntent istekleri                                                      |
+| payment-service | bank-simulator  | Kart sorgusu. Sonuç merchant'a aynı istekte döner                            |
+
+### 5.2 Asenkron (Kafka / Redpanda)
+
+- **Topic yapısı:** her servisin kendi event kutusu vardır. Örnek: `payment.events`.
+- **Mesaj key'i:** `paymentIntentId`. Aynı ödemenin mesajları aynı partition'a düşer, böylece sıraları korunur.
+- **Faz 1 akışı:** payment-service `PaymentSucceeded` event'ini yayınlar. account-service bunu dinler ve merchant bakiyesini artırır.
+- **Format:** JSON. Event tipleri `packages/` altındaki ortak pakette tanımlanır ve **Zod** ile çalışma anında doğrulanır.
+
+### 5.3 Güvenilirlik desenleri
+
+- **Transactional Outbox:** Event'ler Kafka'ya doğrudan gönderilmez. İş verisiyle **aynı transaction** içinde `outbox` tablosuna yazılır.
+- **Outbox relay:** Servis içindeki bir **polling** döngüsü, gönderilmemiş kayıtları periyodik olarak okur ve Kafka'ya basar.
+- **Consumer idempotency:** İşlenen mesaj ID'leri bir `processed_messages` (inbox) tablosunda tutulur. Tekrar gelen mesaj atlanır.
+- **API idempotency:** `Idempotency-Key` header'ı kullanılır. Kayıtlar **Postgres'te**, iş verisiyle aynı transaction içinde tutulur (Redis'te değil).
+- **Bakiye güncelleme:** Race condition'a karşı atomik artırma (`increment`) kullanılır. Gerekirse `SELECT ... FOR UPDATE` ile satır kilitlenir.
+
+---
+
+## 6. Teknoloji
+
+| Konu                            | Seçim                                        | Not                                                                                     |
+| ------------------------------- | -------------------------------------------- | --------------------------------------------------------------------------------------- |
+| Dil                             | TypeScript                                   |                                                                                         |
+| Framework                       | **Express 5**                                | NestJS'ten vazgeçildi. async hataları otomatik olarak error middleware'e gider          |
+| Katmanlar                       | `routes → controller → service → repository` | Her katmanın tek görevi var; repository Prisma ile konuşur                              |
+| Doğrulama                       | **Zod**                                      | Hem HTTP istekleri hem Kafka event'leri için                                            |
+| Bağımlılık bağlama              | Elle, servis başına bir `container.ts`       | Ek kütüphane kullanılmaz                                                                |
+| Geliştirme ortamında çalıştırma | **tsx** (watch modu)                         |                                                                                         |
+| Paket yöneticisi                | **pnpm** (`npm i -g pnpm` ile kurulur)       |                                                                                         |
+| Kod kalitesi                    | **ESLint + Prettier**                        |                                                                                         |
+| Versiyon kontrolü               | **Git** (lokal), GitHub sonra                |                                                                                         |
+| Repo yapısı                     | **Monorepo + pnpm workspaces**               | `services/*`, `packages/*`                                                              |
+| Veritabanı                      | **PostgreSQL**                               |                                                                                         |
+| ORM                             | **Prisma**                                   | Her servisin kendi `schema.prisma` dosyası olur. Outbox için interactive `$transaction` |
+| Mesajlaşma                      | **Redpanda**                                 | Kafka ile birebir uyumlu, lokalde daha hafif. Redpanda Console ile mesajlar izlenebilir |
+| Cache                           | **Redis**                                    | API key cache + rate limiting (gateway)                                                 |
+
+### Klasör yapısı (taslak)
+
+```
+paymentsim/
+├── services/
+│   ├── api-gateway/
+│   ├── payment-service/
+│   ├── account-service/
+│   └── bank-simulator/
+├── packages/
+│   └── events/            ← ortak event tipleri + Zod şemaları
+├── docker-compose.yml
+├── pnpm-workspace.yaml
+└── ARCHITECTURE.md
+```
+
+---
+
+## 7. Altyapı (geliştirme ortamı)
+
+- **Docker'da çalışanlar:** PostgreSQL, Redpanda (+ Console), Redis
+- **Postgres:** tek bir container, içinde servis başına ayrı veritabanı: `payment_db`, `account_db`, `bank_db`
+- **Servisler:** bilgisayarda `pnpm dev` ile çalışır (hot reload)
+- Faz 1 sonunda, tüm sistemi tek komutla ayağa kaldıran tam bir `docker-compose` eklenecek.
+
+---
+
+## 8. Detay kararları (Faz 1)
+
+1. **Tutarlar:** Kuruş cinsinden tam sayı (integer). Örnek: `5000` = 50,00 TL. Ondalıklı sayı kullanılmaz.
+2. **bank-simulator test kartları:**
+
+   | Senaryo                                 | Sonuç / hata kodu    |
+   | --------------------------------------- | -------------------- |
+   | Her zaman onaylanan kart                | `SUCCEEDED`          |
+   | Her zaman reddedilen kart               | `card_declined`      |
+   | Limiti yetersiz kart (ör. 100 TL limit) | `insufficient_funds` |
+   | Süresi dolmuş kart                      | `expired_card`       |
+
+   Timeout senaryosu Faz 2'de eklenecek.
+
+3. **Idempotency-Key:** `POST /payment-intents` ve `POST /payment-intents/:id/confirm` isteklerinde zorunlu. Cancel isteği zaten doğası gereği idempotent.
+4. **Rate limit:** `.env` üzerinden ayarlanabilir. Varsayılan değer merchant başına dakikada 100 istek. Sayaçlar Redis'te tutulur.
+5. **API key formatı:** Önekli, örneğin `sk_test_<rastgele>`. Veritabanında hash'lenmiş hali saklanır.
