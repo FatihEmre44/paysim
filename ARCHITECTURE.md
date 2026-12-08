@@ -157,6 +157,8 @@ paymentsim/
 
 - **Docker'da çalışanlar:** PostgreSQL, Redpanda (+ Console), Redis
 - **Postgres:** tek bir container, içinde servis başına ayrı veritabanı: `payment_db`, `account_db`, `bank_db`
+  - Her veritabanının **kendi kullanıcısı** var (`payment_user` vb.). Bir kullanıcı sadece kendi veritabanına bağlanabilir; bu kural Postgres seviyesinde uygulanır.
+  - Bilgisayardan erişim portu **5433**, çünkü 5432 yerel bir PostgreSQL kurulumu tarafından kullanılıyor.
 - **Servisler:** bilgisayarda `pnpm dev` ile çalışır (hot reload)
 - Faz 1 sonunda, tüm sistemi tek komutla ayağa kaldıran tam bir `docker-compose` eklenecek.
 
