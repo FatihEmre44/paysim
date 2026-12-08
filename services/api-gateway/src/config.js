@@ -10,6 +10,10 @@ const envSchema = z.object({
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   ACCOUNT_SERVICE_URL: z.url(),
   INTERNAL_TOKEN: z.string().min(32, 'INTERNAL_TOKEN en az 32 karakter olmalı'),
+  REDIS_URL: z.url(),
+  // "API key → merchantId" cevabı Redis'te kaç saniye saklansın?
+  // Kısa = iptal edilen key çabuk etkisiz kalır. Uzun = account-service'e daha az istek.
+  API_KEY_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(30),
 });
 
 export function loadConfig() {

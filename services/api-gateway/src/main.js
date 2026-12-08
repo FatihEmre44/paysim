@@ -1,11 +1,29 @@
 import { createLogger } from '@paymentsim/logger';
 import { createApp } from './app.js';
+import { createAccountClient } from './auth/account-client.js';
+import { createApiKeyCache } from './auth/api-key-cache.js';
+import { createRequireApiKey } from './auth/require-api-key.js';
 import { loadConfig } from './config.js';
+import { createRedisClient } from './redis.js';
 
 const config = loadConfig();
 const logger = createLogger({ service: 'gateway', level: config.LOG_LEVEL });
 
-const app = createApp({ logger, config });
+const redis = await createRedisClient(config.REDIS_URL, logger);
+
+// API key kontrolü için parçaları birbirine bağla
+const accountClient = createAccountClient({
+  baseUrl: config.ACCOUNT_SERVICE_URL,
+  internalToken: config.INTERNAL_TOKEN,
+});
+const apiKeyCache = createApiKeyCache({
+  redis,
+  ttlSeconds: config.API_KEY_CACHE_TTL_SECONDS,
+  logger,
+});
+const requireApiKey = createRequireApiKey({ apiKeyCache, accountClient, logger });
+
+const app = createApp({ logger, config, requireApiKey });
 
 const server = app.listen(config.PORT, () => {
   logger.info(`api-gateway ${config.PORT} portunda çalışıyor`);
@@ -15,7 +33,8 @@ const server = app.listen(config.PORT, () => {
 function shutdown(signal) {
   logger.info(`${signal} alındı, kapanıyor...`);
 
-  server.close(() => {
+  server.close(async () => {
+    await redis.quit(); // Redis bağlantısını düzgünce kapat
     logger.info('kapandı');
     process.exit(0);
   });

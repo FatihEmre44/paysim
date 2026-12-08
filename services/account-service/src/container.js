@@ -1,8 +1,11 @@
 import { createApiKeyController } from './controllers/api-key.controller.js';
+import { createBalanceController } from './controllers/balance.controller.js';
 import { createMerchantController } from './controllers/merchant.controller.js';
 import { createApiKeyRepository } from './repositories/api-key.repository.js';
+import { createBalanceRepository } from './repositories/balance.repository.js';
 import { createMerchantRepository } from './repositories/merchant.repository.js';
 import { createApiKeyService } from './services/api-key.service.js';
+import { createBalanceService } from './services/balance.service.js';
 import { createMerchantService } from './services/merchant.service.js';
 
 /**
@@ -25,5 +28,10 @@ export function createContainer({ prisma }) {
   const apiKeyService = createApiKeyService({ apiKeyRepository });
   const apiKeyController = createApiKeyController({ apiKeyService });
 
-  return { merchantController, apiKeyController };
+  // bakiye
+  const balanceRepository = createBalanceRepository(prisma);
+  const balanceService = createBalanceService({ balanceRepository });
+  const balanceController = createBalanceController({ balanceService });
+
+  return { merchantController, apiKeyController, balanceController };
 }

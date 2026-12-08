@@ -1,5 +1,6 @@
 import express from 'express';
 import { createErrorHandler, createRequestLogger, notFoundHandler } from '@paymentsim/http';
+import { createBalanceRouter } from './routes/balance.routes.js';
 import { createHealthRouter } from './routes/health.routes.js';
 import { createInternalRouter } from './routes/internal.routes.js';
 import { createMerchantRouter } from './routes/merchant.routes.js';
@@ -21,6 +22,12 @@ export function createApp({ logger, config, container }) {
 
   app.use(createHealthRouter());
   app.use(createMerchantRouter({ merchantController: container.merchantController }));
+  app.use(
+    createBalanceRouter({
+      internalToken: config.INTERNAL_TOKEN,
+      balanceController: container.balanceController,
+    }),
+  );
   app.use(
     '/internal',
     createInternalRouter({

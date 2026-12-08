@@ -107,6 +107,8 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 - Kafeden gelen `x-merchant-id` ve `x-internal-token` header'ları gateway'de **silinir**; bu header'ları sadece gateway ekleyebilir.
 - `/internal/...` uçları ortak bir `INTERNAL_TOKEN` ile korunur (`x-internal-token` header'ı; yanlışsa 403).
 - Arkadaki servis kapalıysa gateway **502** `service_unavailable` döner.
+- **API key:** Kafe `Authorization: Bearer sk_test_...` gönderir. Gateway key'i account-service'e sorar (`/internal/api-keys/verify`). Doğrulanırsa isteğe `x-internal-token` ve `x-merchant-id` ekleyip servise iletir. Servisler bu kimliğe sadece token doğruysa güvenir (`requireGatewayIdentity`).
+- **API key cache:** "key → merchantId" cevabı Redis'te **30 saniye** tutulur (`API_KEY_CACHE_TTL_SECONDS`). Redis'e key'in kendisi değil hash'i yazılır. İptal edilen bir key en fazla bu süre kadar daha çalışabilir. Redis çökerse gateway çalışmaya devam eder, her istekte account-service'e sorar.
 
 ### 5.2 Asenkron (Kafka / Redpanda)
 
