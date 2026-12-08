@@ -1,0 +1,55 @@
+// account-service veritabanı şeması (account_db)
+//
+// Bu dosyayı değiştirdikten sonra:  pnpm db:migrate --name <degisikligin-adi>
+// Prisma farkı bulur, bir SQL migration dosyası üretir ve veritabanına uygular.
+//
+// İsimlendirme: JavaScript'te camelCase (merchantId), veritabanında snake_case (merchant_id).
+// @map / @@map bu çeviriyi yapar.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Kafe / satıcı
+model Merchant {
+  id        String   @id // "mer_..." — kodda üretiyoruz
+  name      String
+  email     String   @unique // aynı e-postayla ikinci hesap açılamaz
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  apiKeys ApiKey[] // bir merchant'ın birden fazla key'i olabilir
+  balance Balance? // her merchant'ın bir bakiye satırı var
+
+  @@map("merchants")
+}
+
+// Merchant'ın API key'leri. Key'in KENDİSİ değil, sadece hash'i saklanır.
+model ApiKey {
+  id         String    @id // "key_..."
+  merchantId String    @map("merchant_id")
+  keyHash    String    @unique @map("key_hash") // SHA-256; doğrulamada bununla aranır
+  last4      String // ekranda "sk_test_...x9Qz" gibi göstermek için
+  createdAt  DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  revokedAt  DateTime? @map("revoked_at") @db.Timestamptz(3) // boşsa key aktif
+
+  merchant Merchant @relation(fields: [merchantId], references: [id])
+
+  @@index([merchantId])
+  @@map("api_keys")
+}
+
+// Merchant bakiyesi — tutarlar KURUŞ cinsinden (5000 = 50,00 TL)
+model Balance {
+  merchantId String   @id @map("merchant_id")
+  available  BigInt   @default(0) // kullanılabilir bakiye
+  pending    BigInt   @default(0) // bekleyen bakiye (Faz 2'de settlement ile kullanılacak)
+  updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id])
+
+  @@map("balances")
+}

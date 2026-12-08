@@ -12,6 +12,8 @@ const envSchema = z.object({
   // .env'deki her şey metin ("3001") gelir; coerce onu sayıya (3001) çevirir
   PORT: z.coerce.number().int().positive().default(3001),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
+  // Varsayılanı YOK: veritabanı adresi olmadan servis açılmamalı
+  DATABASE_URL: z.url(),
 });
 
 export function loadConfig() {

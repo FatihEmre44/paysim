@@ -1,3 +1,9 @@
 packages:
   - 'services/*'
   - 'packages/*'
+
+# pnpm, paketlerin kurulumda kod çalıştırmasını güvenlik için engeller.
+# Sadece güvendiğimiz paketlere izin veriyoruz:
+allowBuilds:
+  prisma: true
+  '@prisma/engines': true
