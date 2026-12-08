@@ -109,6 +109,8 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 - Arkadaki servis kapalıysa gateway **502** `service_unavailable` döner.
 - **API key:** Kafe `Authorization: Bearer sk_test_...` gönderir. Gateway key'i account-service'e sorar (`/internal/api-keys/verify`). Doğrulanırsa isteğe `x-internal-token` ve `x-merchant-id` ekleyip servise iletir. Servisler bu kimliğe sadece token doğruysa güvenir (`requireGatewayIdentity`).
 - **API key cache:** "key → merchantId" cevabı Redis'te **30 saniye** tutulur (`API_KEY_CACHE_TTL_SECONDS`). Redis'e key'in kendisi değil hash'i yazılır. İptal edilen bir key en fazla bu süre kadar daha çalışabilir. Redis çökerse gateway çalışmaya devam eder, her istekte account-service'e sorar.
+- **Rate limit:** Sabit pencere (fixed window): Redis'te dakika başına bir sayaç (`INCR` + `EXPIRE`). API key'li istekler kafe başına (varsayılan 100/dk), kayıt endpoint'i IP başına (varsayılan 10/dk). Aşılırsa **429** `rate_limit_exceeded` + `Retry-After` header'ı.
+- **Redis'e bağımlılık:** Redis zorunlu değil. Gateway Redis olmadan da açılır ve çalışır; o süre boyunca cache ve rate limit devre dışıdır (fail open). Redis gelince kendiliğinden devreye girer. Kimlik doğrulama ise asla atlanmaz: account-service'e ulaşılamazsa istek reddedilir (502).
 
 ### 5.2 Asenkron (Kafka / Redpanda)
 

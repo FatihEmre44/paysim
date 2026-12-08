@@ -9,7 +9,7 @@ import { createRedisClient } from './redis.js';
 const config = loadConfig();
 const logger = createLogger({ service: 'gateway', level: config.LOG_LEVEL });
 
-const redis = await createRedisClient(config.REDIS_URL, logger);
+const redis = createRedisClient(config.REDIS_URL, logger);
 
 // API key kontrolü için parçaları birbirine bağla
 const accountClient = createAccountClient({
@@ -23,7 +23,7 @@ const apiKeyCache = createApiKeyCache({
 });
 const requireApiKey = createRequireApiKey({ apiKeyCache, accountClient, logger });
 
-const app = createApp({ logger, config, requireApiKey });
+const app = createApp({ logger, config, redis, requireApiKey });
 
 const server = app.listen(config.PORT, () => {
   logger.info(`api-gateway ${config.PORT} portunda çalışıyor`);
@@ -34,7 +34,8 @@ function shutdown(signal) {
   logger.info(`${signal} alındı, kapanıyor...`);
 
   server.close(async () => {
-    await redis.quit(); // Redis bağlantısını düzgünce kapat
+    // Redis bağlantısını düzgünce kapat. Redis zaten yoksa close() hata verir — önemli değil.
+    await redis.close().catch(() => {});
     logger.info('kapandı');
     process.exit(0);
   });

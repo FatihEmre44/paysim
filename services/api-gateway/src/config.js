@@ -14,6 +14,10 @@ const envSchema = z.object({
   // "API key → merchantId" cevabı Redis'te kaç saniye saklansın?
   // Kısa = iptal edilen key çabuk etkisiz kalır. Uzun = account-service'e daha az istek.
   API_KEY_CACHE_TTL_SECONDS: z.coerce.number().int().positive().default(30),
+  // Bir kafe (API key) dakikada en fazla kaç istek atabilir?
+  RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(100),
+  // Kayıt endpoint'i API key istemiyor → IP adresine göre, daha sıkı limit
+  SIGNUP_RATE_LIMIT_PER_MINUTE: z.coerce.number().int().positive().default(10),
 });
 
 export function loadConfig() {

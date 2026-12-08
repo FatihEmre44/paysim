@@ -1,18 +1,19 @@
 import express from 'express';
 import { createErrorHandler, createRequestLogger, notFoundHandler } from '@paymentsim/http';
 import { createServiceProxy } from './proxy.js';
+import { createRateLimiter } from './rate-limit.js';
 
 /**
  * Gateway'in yönlendirme tablosu.
  *
- *   Dışarıdan gelen                    API key?  →  Gittiği servis
- *   POST /v1/merchants                 hayır     →  account-service  POST /merchants
- *   GET  /v1/merchants/me/balance      EVET      →  account-service  GET  /merchants/me/balance
+ *   Dışarıdan gelen                    API key?  Limit             →  Gittiği servis
+ *   POST /v1/merchants                 hayır     IP başına 10/dk   →  account-service
+ *   GET  /v1/merchants/me/balance      EVET      kafe başına 100/dk →  account-service
  *
  * Burada OLMAYAN hiçbir yol dışarıya açık değildir. Örneğin account-service'in
  * /internal/... endpoint'leri bu tabloda yok → gateway'den erişilemez (404).
  */
-export function createApp({ logger, config, requireApiKey }) {
+export function createApp({ logger, config, redis, requireApiKey }) {
   const app = express();
 
   app.disable('x-powered-by');
@@ -21,6 +22,25 @@ export function createApp({ logger, config, requireApiKey }) {
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
 
+  // --- Rate limit'ler ---
+  // API key'li istekler: kafe başına say (aynı kafenin bütün istekleri aynı sayaca)
+  const merchantLimit = createRateLimiter({
+    redis,
+    logger,
+    name: 'merchant',
+    limit: config.RATE_LIMIT_PER_MINUTE,
+    identify: (req) => req.merchantId, // requireApiKey'den SONRA çalışmalı
+  });
+  // API key'siz kayıt: kim olduğunu bilmiyoruz → IP adresine göre say
+  const signupLimit = createRateLimiter({
+    redis,
+    logger,
+    name: 'signup',
+    limit: config.SIGNUP_RATE_LIMIT_PER_MINUTE,
+    identify: (req) => req.ip,
+  });
+
+  // --- Servisler ---
   const accountProxy = createServiceProxy({
     target: config.ACCOUNT_SERVICE_URL,
     serviceName: 'account-service',
@@ -28,11 +48,14 @@ export function createApp({ logger, config, requireApiKey }) {
     logger,
   });
 
-  // Herkese açık
-  app.post('/v1/merchants', accountProxy);
+  // --- Yönlendirme tablosu ---
+  // Middleware'ler soldan sağa sırayla çalışır.
 
-  // API key gerekli: önce requireApiKey (kimlik), sonra proxy (iletme)
-  app.get('/v1/merchants/me/balance', requireApiKey, accountProxy);
+  // Herkese açık: limit → ilet
+  app.post('/v1/merchants', signupLimit, accountProxy);
+
+  // API key gerekli: kimlik → limit → ilet
+  app.get('/v1/merchants/me/balance', requireApiKey, merchantLimit, accountProxy);
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
