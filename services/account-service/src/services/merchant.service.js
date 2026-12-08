@@ -1,5 +1,5 @@
 import { Prisma } from '@prisma/client';
-import { AppError } from '../http/errors.js';
+import { AppError } from '@paymentsim/http';
 import { generateApiKey, hashApiKey, last4 } from '../lib/api-keys.js';
 import { newId } from '../lib/ids.js';
 

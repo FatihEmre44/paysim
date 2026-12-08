@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { requireInternalToken } from '../http/internal-auth.js';
+import { requireInternalToken } from '@paymentsim/http';
 
 /**
  * Sadece iç servislerin (gateway vb.) çağırabileceği endpoint'ler.

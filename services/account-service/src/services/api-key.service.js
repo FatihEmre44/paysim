@@ -1,4 +1,4 @@
-import { AppError } from '../http/errors.js';
+import { AppError } from '@paymentsim/http';
 import { hashApiKey } from '../lib/api-keys.js';
 
 export function createApiKeyService({ apiKeyRepository }) {

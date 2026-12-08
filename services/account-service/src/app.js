@@ -1,6 +1,5 @@
 import express from 'express';
-import { pinoHttp } from 'pino-http';
-import { createErrorHandler, notFoundHandler } from './http/errors.js';
+import { createErrorHandler, createRequestLogger, notFoundHandler } from '@paymentsim/http';
 import { createHealthRouter } from './routes/health.routes.js';
 import { createInternalRouter } from './routes/internal.routes.js';
 import { createMerchantRouter } from './routes/merchant.routes.js';
@@ -17,25 +16,7 @@ export function createApp({ logger, config, container }) {
 
   app.disable('x-powered-by'); // "Express kullanıyorum" bilgisini saldırgana verme
 
-  app.use(
-    pinoHttp({
-      logger,
-      // Her istek için tek satır: "POST /merchants 201 — 12ms"
-      // originalUrl: Express, alt router'lara ('/internal' gibi) girerken req.url'in başını keser;
-      // originalUrl ise her zaman tam yolu tutar.
-      customSuccessMessage: (req, res, responseTime) =>
-        `${req.method} ${req.originalUrl} ${res.statusCode} — ${Math.round(responseTime)}ms`,
-      customErrorMessage: (req, res) => `${req.method} ${req.originalUrl} ${res.statusCode}`,
-      // Sağlık kontrolleri sık gelir, logları boğmasın
-      autoLogging: { ignore: (req) => req.url === '/health' },
-      // Logda isteğin/cevabın tamamı yerine sadece gerekli kısım
-      serializers: {
-        req: (req) => ({ method: req.method, url: req.originalUrl ?? req.url }),
-        res: (res) => ({ statusCode: res.statusCode }),
-      },
-    }),
-  );
-
+  app.use(createRequestLogger(logger));
   app.use(express.json({ limit: '100kb' }));
 
   app.use(createHealthRouter());

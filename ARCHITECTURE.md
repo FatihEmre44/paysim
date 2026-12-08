@@ -99,6 +99,15 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 | api-gateway     | payment-service | PaymentIntent istekleri                                                      |
 | payment-service | bank-simulator  | Kart sorgusu. Sonuç merchant'a aynı istekte döner                            |
 
+**Gateway kuralları:**
+
+- Dış adresler `/v1` önekiyle başlar (`POST /v1/merchants`). Gateway öneki silip servise iletir (`POST /merchants`). Versiyonlama gateway'in işidir; servisler `/v1`'i bilmez.
+- Sadece gateway'in yönlendirme tablosunda tanımlı yollar dışarıya açıktır. Servislerin `/internal/...` uçları tabloda yer almaz.
+- Yönlendirme `http-proxy-middleware` ile yapılır. Gateway istek gövdesini okumaz, olduğu gibi akıtır.
+- Kafeden gelen `x-merchant-id` ve `x-internal-token` header'ları gateway'de **silinir**; bu header'ları sadece gateway ekleyebilir.
+- `/internal/...` uçları ortak bir `INTERNAL_TOKEN` ile korunur (`x-internal-token` header'ı; yanlışsa 403).
+- Arkadaki servis kapalıysa gateway **502** `service_unavailable` döner.
+
 ### 5.2 Asenkron (Kafka / Redpanda)
 
 - **Topic yapısı:** her servisin kendi event kutusu vardır. Örnek: `payment.events`.
@@ -146,7 +155,8 @@ paymentsim/
 │   └── bank-simulator/
 ├── packages/
 │   ├── events/            ← ortak event şemaları (Zod)
-│   └── logger/            ← ortak pino logger
+│   ├── logger/            ← ortak pino logger
+│   └── http/              ← ortak hata yönetimi, istek logu, iç servis koruması
 ├── docker-compose.yml
 ├── pnpm-workspace.yaml
 └── ARCHITECTURE.md

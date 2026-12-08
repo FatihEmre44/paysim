@@ -1,0 +1,13 @@
+{
+  "name": "@paymentsim/http",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Servislerin ortak HTTP parçaları: hata yönetimi, istek logu, iç servis koruması",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "dependencies": {
+    "pino-http": "^11.0.0"
+  }
+}

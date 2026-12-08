@@ -1,5 +1,3 @@
-import { z } from 'zod';
-
 /**
  * Bilerek fırlattığımız, "beklenen" hatalar.
  *
@@ -21,7 +19,7 @@ export class AppError extends Error {
  * Bütün hata cevapları bu tek formatta döner: { "error": { "code", "message" } }
  * Doğrulama hatalarında hangi alanın neden reddedildiği `details` içinde gelir.
  */
-function sendError(res, status, code, message, details) {
+export function sendError(res, status, code, message, details) {
   res.status(status).json({ error: { code, message, details } });
 }
 
@@ -46,7 +44,9 @@ export function createErrorHandler(logger) {
 
     // 2) Zod doğrulama hataları: istek kurallara uymuyor → 400
     //    details örneği: [{ "field": "email", "message": "Geçerli bir e-posta girin" }]
-    if (err instanceof z.ZodError) {
+    //    Not: `instanceof z.ZodError` yerine isme bakıyoruz; bu paket zod'u import etmek
+    //    zorunda kalmıyor ve servisin zod kopyasından bağımsız çalışıyor.
+    if (err?.name === 'ZodError' && Array.isArray(err.issues)) {
       const details = err.issues.map((issue) => ({
         field: issue.path.join('.'),
         message: issue.message,
