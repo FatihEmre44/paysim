@@ -5,23 +5,36 @@ import { newId } from '../lib/ids.js';
  * SERVICE: ödeme niyetleriyle ilgili iş kuralları.
  * (confirm ve cancel sonraki parçalarda buraya eklenecek.)
  */
-export function createPaymentIntentService({ paymentIntentRepository, logger }) {
+export function createPaymentIntentService({ paymentIntentRepository, idempotency, logger }) {
   return {
-    async create(merchantId, { amount, description }) {
-      const paymentIntent = await paymentIntentRepository.create({
-        id: newId('pi'),
-        merchantId, // URL'den/body'den DEĞİL, gateway'in doğruladığı kimlikten
-        amount: BigInt(amount),
-        description: description ?? null,
-        // status yazmıyoruz → şemadaki varsayılan: requires_payment_method
-      });
+    /**
+     * Döner: { status, body, replayed }
+     *   replayed = true → bu etiketle daha önce oluşturulmuştu, eski cevap döndü
+     */
+    async create(merchantId, input, idempotencyKey) {
+      return idempotency.run(
+        { merchantId, key: idempotencyKey, endpoint: 'POST /payment-intents', request: input },
+        // Bu fonksiyon SADECE etiket yeniyse çalışır
+        async (tx) => {
+          const paymentIntent = await paymentIntentRepository.create(
+            {
+              id: newId('pi'),
+              merchantId, // URL'den/body'den DEĞİL, gateway'in doğruladığı kimlikten
+              amount: BigInt(input.amount),
+              description: input.description ?? null,
+              // status yazmıyoruz → şemadaki varsayılan: requires_payment_method
+            },
+            tx, // idempotency kaydıyla AYNI transaction'da
+          );
 
-      logger.info(
-        { paymentIntentId: paymentIntent.id, merchantId, amount },
-        'ödeme niyeti oluşturuldu',
+          logger.info(
+            { paymentIntentId: paymentIntent.id, merchantId, amount: input.amount },
+            'ödeme niyeti oluşturuldu',
+          );
+
+          return { status: 201, body: toResponse(paymentIntent) };
+        },
       );
-
-      return toResponse(paymentIntent);
     },
 
     async get(merchantId, id) {

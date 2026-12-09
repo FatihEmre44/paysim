@@ -1,3 +1,4 @@
+import { AppError } from '@paymentsim/http';
 import { z } from 'zod';
 
 const createSchema = z.object({
@@ -14,14 +15,23 @@ export function createPaymentIntentController({ paymentIntentService }) {
   return {
     /**
      * POST /payment-intents   { "amount": 5000, "description": "2 kahve" }
+     *   Header: Idempotency-Key: <kafenin ürettiği benzersiz etiket>
+     *
      *   → 201 { id: "pi_...", amount, currency, description, status: "requires_payment_method", ... }
+     *   → 201 + "Idempotent-Replayed: true"   (aynı etiket tekrar geldi, ilk cevap aynen döndü)
+     *   → 400 idempotency_key_required
+     *   → 422 idempotency_key_reused          (aynı etiket, farklı istek)
      */
     async create(req, res) {
+      const idempotencyKey = requireIdempotencyKey(req);
       const input = createSchema.parse(req.body);
 
-      const paymentIntent = await paymentIntentService.create(req.merchantId, input);
+      const result = await paymentIntentService.create(req.merchantId, input, idempotencyKey);
 
-      res.status(201).json(paymentIntent);
+      // Kafe isterse cevabın tekrar mı, yeni mi olduğunu bu header'dan anlayabilir (Stripe'taki gibi)
+      if (result.replayed) res.set('Idempotent-Replayed', 'true');
+
+      res.status(result.status).json(result.body);
     },
 
     /**
@@ -35,4 +45,26 @@ export function createPaymentIntentController({ paymentIntentService }) {
       res.json(paymentIntent);
     },
   };
+}
+
+/** Idempotency-Key header'ı zorunlu (ARCHITECTURE.md 8.3). Genelde bir UUID olur. */
+function requireIdempotencyKey(req) {
+  const key = req.get('idempotency-key');
+
+  if (!key) {
+    throw new AppError(
+      400,
+      'idempotency_key_required',
+      "Idempotency-Key header'ı gerekli (ör. rastgele bir UUID)",
+    );
+  }
+  if (key.length > 255) {
+    throw new AppError(
+      400,
+      'idempotency_key_too_long',
+      'Idempotency-Key en fazla 255 karakter olabilir',
+    );
+  }
+
+  return key;
 }

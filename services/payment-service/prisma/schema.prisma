@@ -53,3 +53,29 @@ model PaymentIntent {
   @@index([merchantId])
   @@map("payment_intents")
 }
+
+// Idempotency-Key kayıtları: "bu etiketle gelen isteğe şu cevabı vermiştik"
+// Aynı etiket tekrar gelirse iş TEKRAR yapılmaz, buradaki cevap aynen döner.
+model IdempotencyKey {
+  merchantId String @map("merchant_id")
+  key        String // kafenin gönderdiği Idempotency-Key header'ı
+
+  // Etiket hangi endpoint'te kullanıldı? ("POST /payment-intents")
+  // Aynı etiket başka bir endpoint'te kullanılırsa bu da "farklı istek" sayılır.
+  endpoint String
+
+  // İstek gövdesinin parmak izi (SHA-256). Aynı etiket + farklı gövde → 422.
+  requestHash String @map("request_hash")
+
+  // Verdiğimiz cevap — tekrar gelirse BİREBİR aynısını döneceğiz
+  responseStatus Int  @map("response_status")
+  // @db.Json: metni olduğu gibi sakla. (Varsayılan JSONB alanların sırasını değiştiriyor.)
+  responseBody   Json @map("response_body") @db.Json
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  // Birincil anahtar İKİ sütundan oluşuyor: (merchantId, key)
+  // → etiket KAFE İÇİNDE benzersiz. Ayşe'nin "key-123"ü ile Mehmet'in "key-123"ü ayrı kayıtlar.
+  @@id([merchantId, key])
+  @@map("idempotency_keys")
+}

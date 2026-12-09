@@ -1,10 +1,15 @@
 /**
  * REPOSITORY: payment_intents tablosuyla konuşan tek yer.
+ *
+ * `db = prisma` parametresi: normalde fonksiyon prisma ile çalışır. Ama bir transaction'ın
+ * İÇİNDEN çağrılırsa transaction nesnesini (tx) alır — böylece sorgu o transaction'a dahil olur.
+ *   create(data)       → kendi başına
+ *   create(data, tx)   → transaction'ın parçası (geri alınırsa bu da geri alınır)
  */
 export function createPaymentIntentRepository(prisma) {
   return {
-    async create(paymentIntent) {
-      return prisma.paymentIntent.create({ data: paymentIntent });
+    async create(paymentIntent, db = prisma) {
+      return db.paymentIntent.create({ data: paymentIntent });
     },
 
     /**

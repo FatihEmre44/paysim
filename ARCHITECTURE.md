@@ -211,5 +211,11 @@ paymentsim/
    Bütün kartlarda son kullanma 12/2030 (süresi dolmuş hariç), CVV `123`. Timeout senaryosu Faz 2'de eklenecek.
 
 3. **Idempotency-Key:** `POST /payment-intents` ve `POST /payment-intents/:id/confirm` isteklerinde zorunlu. Cancel isteği zaten doğası gereği idempotent.
+   - Etiket **kafeye özel**: birincil anahtar `(merchant_id, key)`. Farklı kafelerin aynı isimli etiketleri birbirini görmez.
+   - Aynı etiket + aynı istek → iş tekrar yapılmaz, saklanan cevap **birebir** döner (`Idempotent-Replayed: true` header'ı ile).
+   - Aynı etiket + farklı istek (gövde veya endpoint) → **422** `idempotency_key_reused`.
+   - Etiketler **24 saat** geçerli; sonra aynı etiket yeni istek sayılır.
+   - Etiket kontrolü, asıl iş ve cevabın kaydı tek transaction'da. Aynı etiketle eşzamanlı isteklerde birincil anahtar çakışması (P2002) kaybedeni geri alır; kaybeden kazananın cevabını döner.
+   - Cevap `json` tipinde saklanır (`jsonb` alan sırasını değiştirdiği için).
 4. **Rate limit:** `.env` üzerinden ayarlanabilir. Varsayılan değer merchant başına dakikada 100 istek. Sayaçlar Redis'te tutulur.
 5. **API key formatı:** Önekli, örneğin `sk_test_<rastgele>`. Veritabanında hash'lenmiş hali saklanır.
