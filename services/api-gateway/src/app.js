@@ -9,6 +9,8 @@ import { createRateLimiter } from './rate-limit.js';
  *   Dışarıdan gelen                    API key?  Limit             →  Gittiği servis
  *   POST /v1/merchants                 hayır     IP başına 10/dk   →  account-service
  *   GET  /v1/merchants/me/balance      EVET      kafe başına 100/dk →  account-service
+ *   POST /v1/payment-intents           EVET      kafe başına 100/dk →  payment-service
+ *   GET  /v1/payment-intents/:id       EVET      kafe başına 100/dk →  payment-service
  *
  * Burada OLMAYAN hiçbir yol dışarıya açık değildir. Örneğin account-service'in
  * /internal/... endpoint'leri bu tabloda yok → gateway'den erişilemez (404).
@@ -47,6 +49,12 @@ export function createApp({ logger, config, redis, requireApiKey }) {
     internalToken: config.INTERNAL_TOKEN,
     logger,
   });
+  const paymentProxy = createServiceProxy({
+    target: config.PAYMENT_SERVICE_URL,
+    serviceName: 'payment-service',
+    internalToken: config.INTERNAL_TOKEN,
+    logger,
+  });
 
   // --- Yönlendirme tablosu ---
   // Middleware'ler soldan sağa sırayla çalışır.
@@ -56,6 +64,8 @@ export function createApp({ logger, config, redis, requireApiKey }) {
 
   // API key gerekli: kimlik → limit → ilet
   app.get('/v1/merchants/me/balance', requireApiKey, merchantLimit, accountProxy);
+  app.post('/v1/payment-intents', requireApiKey, merchantLimit, paymentProxy);
+  app.get('/v1/payment-intents/:id', requireApiKey, merchantLimit, paymentProxy);
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));

@@ -1,0 +1,55 @@
+// payment-service veritabanı şeması (payment_db)
+//
+// Bu dosyayı değiştirdikten sonra:  pnpm db:migrate --name <degisikligin-adi>
+
+generator client {
+  provider = "prisma-client-js"
+  // Üretilen kodu servisin KENDİ klasörüne yaz (bkz. account-service'teki açıklama)
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Ödemenin hangi aşamada olduğu (durum makinesi — ARCHITECTURE.md 4.2)
+//
+//   requires_payment_method ──confirm──► processing ──► succeeded
+//            ▲   │                           │
+//            │   └──cancel──► canceled       │
+//            └────── banka reddetti ─────────┘
+//
+// Değerler Stripe'taki gibi küçük harf; API cevabında da aynen görünür.
+enum PaymentIntentStatus {
+  requires_payment_method
+  processing
+  succeeded
+  canceled
+
+  @@map("payment_intent_status")
+}
+
+// "X TL'lik bir ödeme olacak" — ödeme niyeti
+model PaymentIntent {
+  id String @id // "pi_..."
+
+  // Ödemeyi oluşturan kafe.
+  // DİKKAT: Bu bir foreign key DEĞİL. merchants tablosu account-service'in veritabanında
+  // (account_db) duruyor; başka bir servisin tablosuna bağlantı kuramayız.
+  // "Bu kafe gerçekten var mı?" sorusunun cevabını gateway veriyor: API key'i
+  // doğrulanmamış bir istek buraya hiç ulaşamaz.
+  merchantId String @map("merchant_id")
+
+  amount      BigInt // kuruş: 5000 = 50,00 TL
+  currency    String  @default("TRY") // Faz 1'de sadece TL
+  description String? // kafenin kendi notu: "2 kahve", "sipariş #1234"
+
+  status PaymentIntentStatus @default(requires_payment_method)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Kafe kendi ödemelerini sorgulayacak → merchant_id'ye göre hızlı arama
+  @@index([merchantId])
+  @@map("payment_intents")
+}

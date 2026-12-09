@@ -71,6 +71,10 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
  SUCCEEDED   banka reddetti → tekrar REQUIRES_PAYMENT_METHOD
 ```
 
+- Oluşturma: `{ amount, description? }`. `amount` kuruş cinsinden tam sayı (en fazla 1.000.000,00 TL), `description` kafenin kendi notu (isteğe bağlı, en fazla 500 karakter).
+- Durum değerleri API'de Stripe'taki gibi küçük harf: `requires_payment_method`, `processing`, `succeeded`, `canceled`.
+- Bir kafe başka bir kafenin ödemesini isterse **404** `payment_intent_not_found` döner (403 değil): "var ama senin değil" bilgisi sızmasın. Sorgu her zaman `id` **ve** `merchantId` ile yapılır.
+- `merchant_id` bir foreign key değildir; merchant tablosu başka servisin veritabanında. Kafenin varlığını gateway'deki API key kontrolü garanti eder.
 - Ret durumunda aynı intent **başka bir kartla** yeniden denenebilir.
 - Her deneme ayrı bir **attempt** kaydıdır. Bir intent'in birden fazla attempt'i olabilir.
 

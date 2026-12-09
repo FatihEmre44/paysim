@@ -9,6 +9,7 @@ const envSchema = z.object({
   PORT: z.coerce.number().int().positive().default(3000),
   LOG_LEVEL: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   ACCOUNT_SERVICE_URL: z.url(),
+  PAYMENT_SERVICE_URL: z.url(),
   INTERNAL_TOKEN: z.string().min(32, 'INTERNAL_TOKEN en az 32 karakter olmalı'),
   REDIS_URL: z.url(),
   // "API key → merchantId" cevabı Redis'te kaç saniye saklansın?
