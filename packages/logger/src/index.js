@@ -32,6 +32,7 @@ export function createLogger({ service, level }) {
       paths: [
         '*.cardNumber',
         '*.cvv',
+        '*.cvc',
         '*.apiKey',
         'req.headers.authorization',
         // express.json() hataları ham istek gövdesini err.body'de taşır

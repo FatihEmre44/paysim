@@ -7,7 +7,7 @@
   "scripts": {
     "dev": "node --watch --env-file-if-exists=.env src/main.js",
     "start": "node --env-file-if-exists=.env src/main.js",
-    "db:migrate": "prisma migrate dev",
+    "db:migrate": "prisma migrate dev && prisma generate",
     "db:generate": "prisma generate",
     "db:seed": "node --env-file-if-exists=.env prisma/seed.js",
     "db:studio": "prisma studio",

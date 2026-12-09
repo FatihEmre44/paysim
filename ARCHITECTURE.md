@@ -89,6 +89,9 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 - Ret bir hata değil, normal bir cevaptır: **200** `{ approved: false, declineCode }`. HTTP hata kodları (5xx) sadece gerçek arızalar için kullanılır.
 - Dışarıya açık değildir: gateway'de yolu yoktur, sadece `x-internal-token` ile çağrılır.
 - Test kartları seed script'i ile eklenir (`pnpm db:seed`). Tekrar çalıştırılınca limitler başa döner.
+- Endpoint: `POST /internal/authorize` `{ reference, cardNumber, expMonth, expYear, cvc, amount }` → `{ authorizationId, approved, declineCode? }`. Bilinmeyen kart numarası → `incorrect_number`.
+- **Race condition:** Limit "yetiyorsa düşür" diye **tek SQL komutuyla** düşürülür (`UPDATE ... WHERE available_limit >= amount`). Ek güvenlik ağı: `CHECK (available_limit >= 0)` (Prisma yazamadığı için migration'a elle eklendi).
+- **Idempotency:** Her istek benzersiz bir `reference` taşır (payment-service'teki deneme ID'si). Aynı reference tekrar gelirse yeniden çekim yapılmaz, ilk cevap döner. Aynı reference farklı tutar/kartla gelirse **409** `reference_conflict`. Limit düşürme ve kayıt tek transaction'dadır; aynı reference'la eşzamanlı iki istekte unique kuralı ikincisini geri alır.
 
 ### 4.4 Merchant bakiyesi
 

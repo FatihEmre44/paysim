@@ -47,6 +47,11 @@ model Card {
 model Authorization {
   id String @id // "auth_..."
 
+  // Çağıranın bu isteğe verdiği benzersiz isim (payment-service'teki deneme ID'si, "att_...").
+  // Aynı reference ikinci kez gelirse yeniden çekim YAPILMAZ, ilk cevap tekrar verilir.
+  // @unique: veritabanı da aynı reference'la ikinci satırı kabul etmez (son savunma hattı).
+  reference String @unique
+
   // Bilinmeyen bir kart numarası gelirse bağlanacak kart yok → boş kalabilir
   cardId String? @map("card_id")
   last4  String // kart bilinmese bile hangi numarayla denendiği görülsün
