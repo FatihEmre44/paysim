@@ -8,6 +8,9 @@
 
 generator client {
   provider = "prisma-client-js"
+  // Üretilen kodu servisin KENDİ klasörüne yaz. Yazmazsak pnpm iki servise aynı
+  // @prisma/client klasörünü verdiği için servisler birbirinin kodunu ezer.
+  output   = "../generated/prisma"
 }
 
 datasource db {

@@ -1,0 +1,64 @@
+// bank-simulator veritabanı şeması (bank_db)
+//
+// Bu dosyayı değiştirdikten sonra:  pnpm db:migrate --name <degisikligin-adi>
+//
+// Burası BANKANIN veritabanı. Bankanın kart numarasını bilmesi normaldir
+// (kartı o çıkardı). Kart numarasını SAKLAMAMASI gereken taraf bizim
+// payment-service'imiz — orada sadece son 4 hane tutulacak.
+
+generator client {
+  provider = "prisma-client-js"
+  // Üretilen kodu servisin KENDİ klasörüne yaz. Yazmazsak pnpm iki servise aynı
+  // @prisma/client klasörünü verdiği için servisler birbirinin kodunu ezer.
+  output   = "../generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// Bankanın çıkardığı kartlar
+model Card {
+  id       String @id // "card_..."
+  number   String @unique // 16 hane, boşluksuz: "4242424242424242"
+  expMonth Int    @map("exp_month") // 1-12
+  expYear  Int    @map("exp_year") // 2030 gibi, 4 hane
+
+  // Sadece simülasyon için düz metin. Gerçek bankalar CVV'yi böyle saklamaz,
+  // özel donanımla (HSM) şifreleyerek doğrular.
+  cvc String
+
+  // Kalan harcama limiti, KURUŞ cinsinden. null = limitsiz.
+  // Her onaylanan çekimde bu sayı düşer.
+  availableLimit BigInt? @map("available_limit")
+
+  // true ise kart her zaman reddedilir (card_declined) — "her zaman reddedilen kart" senaryosu
+  blocked Boolean @default(false)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  authorizations Authorization[]
+
+  @@map("cards")
+}
+
+// Bankaya gelen HER çekim isteğinin kaydı — onaylansa da reddedilse de.
+// Faz 2'de iade/iptal yaparken "hangi işlemi geri alıyorum?" sorusunun cevabı burası.
+model Authorization {
+  id String @id // "auth_..."
+
+  // Bilinmeyen bir kart numarası gelirse bağlanacak kart yok → boş kalabilir
+  cardId String? @map("card_id")
+  last4  String // kart bilinmese bile hangi numarayla denendiği görülsün
+
+  amount      BigInt // kuruş
+  approved    Boolean
+  declineCode String? @map("decline_code") // onaylandıysa boş
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  card Card? @relation(fields: [cardId], references: [id])
+
+  @@index([cardId])
+  @@map("authorizations")
+}

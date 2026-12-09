@@ -81,6 +81,15 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 - Veritabanına **sadece son 4 hane ve kart markası** yazılır. **CVV asla saklanmaz.**
 - Tokenization Faz 2'de eklenecek.
 
+### 4.5 bank-simulator
+
+- Kartlar `bank_db`'de durur (`cards`). Limitli kartta her onaylanan çekim limiti **gerçekten düşürür**.
+- Gelen her çekim isteği, onaylansa da reddedilse de `authorizations` tablosuna yazılır (Faz 2'de iade/iptal için).
+- Kart numarası, son kullanma tarihi **ve CVV** kontrol edilir.
+- Ret bir hata değil, normal bir cevaptır: **200** `{ approved: false, declineCode }`. HTTP hata kodları (5xx) sadece gerçek arızalar için kullanılır.
+- Dışarıya açık değildir: gateway'de yolu yoktur, sadece `x-internal-token` ile çağrılır.
+- Test kartları seed script'i ile eklenir (`pnpm db:seed`). Tekrar çalıştırılınca limitler başa döner.
+
 ### 4.4 Merchant bakiyesi
 
 - Başarılı ödeme sonrası tutar hemen **available** (kullanılabilir) bakiyeye eklenir.
@@ -184,14 +193,15 @@ paymentsim/
 1. **Tutarlar:** Kuruş cinsinden tam sayı (integer). Örnek: `5000` = 50,00 TL. Ondalıklı sayı kullanılmaz.
 2. **bank-simulator test kartları:**
 
-   | Senaryo                                 | Sonuç / hata kodu    |
-   | --------------------------------------- | -------------------- |
-   | Her zaman onaylanan kart                | `SUCCEEDED`          |
-   | Her zaman reddedilen kart               | `card_declined`      |
-   | Limiti yetersiz kart (ör. 100 TL limit) | `insufficient_funds` |
-   | Süresi dolmuş kart                      | `expired_card`       |
+   | Kart numarası         | Senaryo                   | Sonuç / hata kodu    |
+   | --------------------- | ------------------------- | -------------------- |
+   | `4242 4242 4242 4242` | Her zaman onaylanan kart  | `SUCCEEDED`          |
+   | `4000 0000 0000 0002` | Her zaman reddedilen kart | `card_declined`      |
+   | `4000 0000 0000 9995` | 100 TL limitli kart       | `insufficient_funds` |
+   | `4000 0000 0000 0069` | Süresi dolmuş (12/2024)   | `expired_card`       |
+   | herhangi biri         | Yanlış CVV                | `incorrect_cvc`      |
 
-   Timeout senaryosu Faz 2'de eklenecek.
+   Bütün kartlarda son kullanma 12/2030 (süresi dolmuş hariç), CVV `123`. Timeout senaryosu Faz 2'de eklenecek.
 
 3. **Idempotency-Key:** `POST /payment-intents` ve `POST /payment-intents/:id/confirm` isteklerinde zorunlu. Cancel isteği zaten doğası gereği idempotent.
 4. **Rate limit:** `.env` üzerinden ayarlanabilir. Varsayılan değer merchant başına dakikada 100 istek. Sayaçlar Redis'te tutulur.

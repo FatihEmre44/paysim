@@ -5,6 +5,9 @@ node_modules/
 dist/
 *.tsbuildinfo
 
+# Prisma'nın ürettiği kod (pnpm install / prisma generate yeniden üretir)
+generated/
+
 # Ortam değişkenleri (şifreler burada durur, git'e girmemeli)
 .env
 .env.*

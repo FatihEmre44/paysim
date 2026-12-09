@@ -7,6 +7,7 @@ export default [
     ignores: [
       '**/node_modules/**',
       '**/coverage/**',
+      '**/generated/**', // Prisma'nın ürettiği kod
       // VS Code eklentisinin (GitHub Copilot modernize) kendi dosyaları — bizim kodumuz değil
       '.github/modernize/**',
     ],
