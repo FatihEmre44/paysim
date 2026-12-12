@@ -1,5 +1,5 @@
 /**
- * REPOSITORY: payment_intents tablosuyla konuşan tek yer.
+ * REPOSITORY: payment_intents ve payment_attempts tablolarıyla konuşan tek yer.
  *
  * `db = prisma` parametresi: normalde fonksiyon prisma ile çalışır. Ama bir transaction'ın
  * İÇİNDEN çağrılırsa transaction nesnesini (tx) alır — böylece sorgu o transaction'a dahil olur.
@@ -21,6 +21,55 @@ export function createPaymentIntentRepository(prisma) {
      */
     async findForMerchant(id, merchantId) {
       return prisma.paymentIntent.findFirst({ where: { id, merchantId } });
+    },
+
+    /**
+     * Confirm'ün 1. adımı: ödemeyi "processing"e geçir VE attempt kaydını oluştur.
+     * Ödeme "requires_payment_method" durumunda değilse hiçbir şey yapmaz, null döner.
+     *
+     * Durum geçişi TEK komutla (bankadaki limit düşürmenin aynısı):
+     *   UPDATE payment_intents SET status = 'processing'
+     *   WHERE id = ? AND merchant_id = ? AND status = 'requires_payment_method'
+     * Aynı ödemeye aynı anda iki confirm gelirse sadece BİRİ geçebilir; diğeri 0 satır görür.
+     */
+    async startAttempt({ paymentIntentId, merchantId, attempt }) {
+      return prisma.$transaction(async (tx) => {
+        const { count } = await tx.paymentIntent.updateMany({
+          where: { id: paymentIntentId, merchantId, status: 'requires_payment_method' },
+          data: { status: 'processing' },
+        });
+        if (count === 0) return null;
+
+        return tx.paymentAttempt.create({ data: { ...attempt, paymentIntentId } });
+      });
+    },
+
+    /**
+     * Confirm'ün son adımı: bankanın cevabını attempt'e ve ödemeye yaz.
+     *   onay → attempt "succeeded", ödeme "succeeded"
+     *   ret  → attempt "failed",    ödeme tekrar "requires_payment_method" (başka kartla denenebilir)
+     * Güncellenmiş ödemeyi döner.
+     */
+    async finishAttempt(
+      { paymentIntentId, attemptId, approved, declineCode, bankAuthorizationId },
+      db = prisma,
+    ) {
+      await db.paymentAttempt.update({
+        where: { id: attemptId },
+        data: {
+          status: approved ? 'succeeded' : 'failed',
+          declineCode: approved ? null : declineCode,
+          bankAuthorizationId: bankAuthorizationId ?? null,
+        },
+      });
+
+      return db.paymentIntent.update({
+        where: { id: paymentIntentId },
+        data: {
+          status: approved ? 'succeeded' : 'requires_payment_method',
+          lastPaymentErrorCode: approved ? null : declineCode,
+        },
+      });
     },
   };
 }

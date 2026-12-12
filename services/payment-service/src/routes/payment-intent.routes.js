@@ -12,6 +12,7 @@ export function createPaymentIntentRouter({ internalToken, paymentIntentControll
 
   router.post('/', paymentIntentController.create);
   router.get('/:id', paymentIntentController.get);
+  router.post('/:id/confirm', paymentIntentController.confirm);
 
   return router;
 }

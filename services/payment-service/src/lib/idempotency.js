@@ -8,58 +8,64 @@ const TTL_MS = 24 * 60 * 60 * 1000;
 /**
  * Idempotency-Key mantığı: "aynı etiketle gelen işi BİR kez yap".
  *
- *   const result = await idempotency.run(
- *     { merchantId, key, endpoint: 'POST /payment-intents', request: input },
- *     async (tx) => {
- *       ...asıl iş (tx ile)...
- *       return { status: 201, body: {...} };
- *     },
- *   );
+ * İki kullanım şekli var:
  *
- * Etiket kontrolü, asıl iş ve cevabın kaydı TEK transaction'da:
- *   - asıl iş yapıldı ama cevap kaydedilemedi → olamaz (ikisi birden geri alınır)
- *   - cevap kaydedildi ama iş yapılmadı        → olamaz
- * Bu yüzden Redis'te değil, iş verisiyle aynı yerde (Postgres) tutuyoruz.
+ * 1) run(params, work) — işin tamamı tek transaction'a sığıyorsa (ödeme oluşturma):
+ *      const result = await idempotency.run(params, async (tx) => ({ status: 201, body }));
+ *
+ * 2) check + commit — işin ortasında başka bir servis çağrılıyorsa (confirm → banka):
+ *      const replay = await idempotency.check(params);   // daha önce cevaplandı mı?
+ *      if (replay) return replay;
+ *      ...bankaya sor (transaction DIŞINDA)...
+ *      return idempotency.commit(params, async (tx) => ({ status: 200, body }));
+ *
+ *    Neden ayrı? Bir veritabanı transaction'ını ağ isteği (banka) boyunca açık tutmak kötü bir
+ *    fikir: banka 5 saniye beklerse veritabanı da 5 saniye kilitli kalır.
+ *
+ * params = { merchantId, key, endpoint: 'POST /payment-intents', request: {...} }
  */
 export function createIdempotency(prisma) {
-  async function attempt({ merchantId, key, endpoint, request }, work) {
-    const requestHash = hashRequest(request);
+  /** Daha önce cevaplanmışsa { status, body, replayed: true }, yoksa null. Farklı istekse 422. */
+  async function check({ merchantId, key, endpoint, request }) {
+    const where = { merchantId_key: { merchantId, key } };
+    const existing = await prisma.idempotencyKey.findUnique({ where });
 
+    if (!existing) return null;
+
+    // Süresi dolmuş → sil, bu istek yeni sayılır
+    if (isExpired(existing)) {
+      await prisma.idempotencyKey.deleteMany({ where: { merchantId, key } });
+      return null;
+    }
+
+    // Aynı etiket ama FARKLI istek → kafenin kodunda hata var, sessizce geçme
+    if (existing.endpoint !== endpoint || existing.requestHash !== hashRequest(request)) {
+      throw new AppError(
+        422,
+        'idempotency_key_reused',
+        'Bu Idempotency-Key daha önce farklı bir istekle kullanılmış',
+      );
+    }
+
+    // Aynı etiket, aynı istek → işi tekrar yapma, eski cevabı aynen ver
+    return { status: existing.responseStatus, body: existing.responseBody, replayed: true };
+  }
+
+  /**
+   * Son işi yapıp cevabı kaydeder — İKİSİ TEK transaction'da.
+   * Aynı etiketle başka bir istek bizden önce kaydettiyse birincil anahtar çakışır (P2002)
+   * ve work() içinde yapılan her şey geri alınır.
+   */
+  async function commit({ merchantId, key, endpoint, request }, work) {
     return prisma.$transaction(async (tx) => {
-      // Birincil anahtar (merchantId, key) olduğu için arama İKİSİYLE birlikte.
-      // Başka kafenin aynı isimli etiketi burada hiç görünmez.
-      const where = { merchantId_key: { merchantId, key } };
-      const existing = await tx.idempotencyKey.findUnique({ where });
-
-      if (existing && !isExpired(existing)) {
-        // Aynı etiket ama FARKLI istek → kafenin kodunda hata var, sessizce geçme
-        if (existing.endpoint !== endpoint || existing.requestHash !== requestHash) {
-          throw new AppError(
-            422,
-            'idempotency_key_reused',
-            'Bu Idempotency-Key daha önce farklı bir istekle kullanılmış',
-          );
-        }
-
-        // Aynı etiket, aynı istek → işi tekrar yapma, eski cevabı aynen ver
-        return { status: existing.responseStatus, body: existing.responseBody, replayed: true };
-      }
-
-      // Süresi dolmuş eski kayıt varsa sil; bu istek yeni sayılır
-      if (existing) await tx.idempotencyKey.delete({ where });
-
-      // Asıl iş
       const result = await work(tx);
 
-      // Cevabı sakla. Aynı etiketle eşzamanlı başka bir istek bizden önce kaydettiyse
-      // burada birincil anahtar çakışır (P2002) → bütün transaction geri alınır,
-      // yani bizim oluşturduğumuz ödeme de silinir. Aşağıda run() bunu yakalıyor.
       await tx.idempotencyKey.create({
         data: {
           merchantId,
           key,
           endpoint,
-          requestHash,
+          requestHash: hashRequest(request),
           responseStatus: result.status,
           responseBody: result.body,
         },
@@ -70,19 +76,28 @@ export function createIdempotency(prisma) {
   }
 
   return {
+    check,
+    commit,
+
     async run(params, work) {
+      const replay = await check(params);
+      if (replay) return replay;
+
       try {
-        return await attempt(params, work);
+        return await commit(params, work);
       } catch (err) {
-        // Aynı etiketle iki istek AYNI ANDA geldi, öbürü kazandı.
-        // Bir kez daha dene: bu sefer kazananın kaydını bulup onun cevabını döneceğiz.
-        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
-          return attempt(params, work);
-        }
+        // Aynı etiketle iki istek AYNI ANDA geldi, öbürü kazandı (bizimki geri alındı).
+        // Kazananın kaydedilmiş cevabını dön.
+        if (isKeyConflict(err)) return check(params);
         throw err;
       }
     },
   };
+}
+
+/** commit'in hatası "bu etiket defterde zaten var" (P2002: birincil anahtar çakıştı) mı? */
+export function isKeyConflict(err) {
+  return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 }
 
 /** İsteğin parmak izi. Aynı içerik → aynı hash, bir harf farklı → bambaşka hash. */

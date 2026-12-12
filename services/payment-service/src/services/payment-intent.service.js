@@ -1,11 +1,28 @@
 import { AppError } from '@paymentsim/http';
+import { BankResultUnknownError, BankUnavailableError } from '../clients/bank-client.js';
+import { isKeyConflict } from '../lib/idempotency.js';
 import { newId } from '../lib/ids.js';
+
+// Ret kodlarının kafeye gösterilecek açıklamaları
+const DECLINE_MESSAGES = {
+  card_declined: 'Kart reddedildi',
+  insufficient_funds: 'Kartın limiti yetersiz',
+  expired_card: 'Kartın süresi dolmuş',
+  incorrect_cvc: 'CVC hatalı',
+  incorrect_number: 'Kart numarası hatalı',
+  bank_unavailable: 'Bankaya ulaşılamadı',
+};
 
 /**
  * SERVICE: ödeme niyetleriyle ilgili iş kuralları.
- * (confirm ve cancel sonraki parçalarda buraya eklenecek.)
+ * (cancel sonraki parçada buraya eklenecek.)
  */
-export function createPaymentIntentService({ paymentIntentRepository, idempotency, logger }) {
+export function createPaymentIntentService({
+  paymentIntentRepository,
+  bankClient,
+  idempotency,
+  logger,
+}) {
   return {
     /**
      * Döner: { status, body, replayed }
@@ -47,7 +64,167 @@ export function createPaymentIntentService({ paymentIntentRepository, idempotenc
 
       return toResponse(paymentIntent);
     },
+
+    /**
+     * Ödemeyi kartla onayla. Döner: { status, body, replayed }
+     *
+     *   1. Etiket daha önce cevaplandı mı?          (idempotency.check)
+     *   2. Ödeme var mı, bu kafenin mi?              (404)
+     *   3. "processing"e geç + attempt oluştur      → KAYDET  (bankaya gitmeden ÖNCE)
+     *   4. Bankaya sor                               (transaction DIŞINDA)
+     *   5. Sonucu yaz + etiketin cevabını sakla      → KAYDET  (tek transaction)
+     */
+    async confirm(merchantId, id, card, idempotencyKey) {
+      const last4 = card.number.slice(-4);
+
+      const idempotencyParams = {
+        merchantId,
+        key: idempotencyKey,
+        endpoint: `POST /payment-intents/${id}/confirm`,
+        // Parmak izine kartın TAMAMI ve CVC girmiyor. Hash'lenmiş olsa bile kart numarası
+        // veritabanına girmesin: kart numaraları tahmin edilerek hash'ten geri bulunabilir.
+        request: { last4, expMonth: card.expMonth, expYear: card.expYear },
+      };
+
+      // 1) Bu etiketle daha önce cevap verdik mi?
+      const replay = await idempotency.check(idempotencyParams);
+      if (replay) return replay;
+
+      // 2) Ödeme bu kafenin mi?
+      const paymentIntent = await paymentIntentRepository.findForMerchant(id, merchantId);
+      if (!paymentIntent) {
+        throw new AppError(404, 'payment_intent_not_found', 'Ödeme bulunamadı');
+      }
+
+      // 3) "processing"e geç ve attempt oluştur — bankaya gitmeden ÖNCE kaydediyoruz.
+      //    Bankadan sonra servis çökerse ödeme "processing"te takılı kalır ama ASLA iki kez çekilmez.
+      const attempt = await paymentIntentRepository.startAttempt({
+        paymentIntentId: id,
+        merchantId,
+        attempt: { id: newId('att'), cardBrand: cardBrand(card.number), cardLast4: last4 },
+      });
+
+      if (!attempt) {
+        // Ödeme zaten onaylanmış, iptal edilmiş ya da şu an başka bir confirm işleniyor
+        throw new AppError(
+          409,
+          'payment_intent_unexpected_state',
+          `Bu ödeme "${paymentIntent.status}" durumunda, onaylanamaz`,
+        );
+      }
+
+      // 4) Bankaya sor. reference = attempt ID'si → banka aynı reference'ı iki kez çekmez.
+      let bankResult;
+      try {
+        bankResult = await authorizeWithRetry(bankClient, {
+          reference: attempt.id,
+          card,
+          amount: Number(paymentIntent.amount),
+        });
+      } catch (err) {
+        if (err instanceof BankResultUnknownError) {
+          // Banka parayı çekmiş olabilir → GERİ ALMIYORUZ, ödeme "processing"te kalıyor.
+          // Geri alsaydık kafe yeni bir attempt'le (yeni reference'la) tekrar dener, para iki kez çekilirdi.
+          // Takılı kalan ödemeleri bankaya sorup düzeltmek: Faz 2 (reconciliation).
+          logger.error(
+            { paymentIntentId: id, attemptId: attempt.id, err: err.message },
+            'bankanın cevabı alınamadı, ödeme processing durumunda bırakıldı',
+          );
+          throw new AppError(
+            502,
+            'bank_result_unknown',
+            'Bankadan cevap alınamadı. Ödemenin durumunu daha sonra kontrol edin',
+          );
+        }
+
+        if (!(err instanceof BankUnavailableError)) throw err;
+
+        // Banka parayı KESİN çekmedi → ödemeyi geri al, kafe tekrar deneyebilsin (S2 kararı: a)
+        await paymentIntentRepository.finishAttempt({
+          paymentIntentId: id,
+          attemptId: attempt.id,
+          approved: false,
+          declineCode: 'bank_unavailable',
+        });
+        logger.warn(
+          { paymentIntentId: id, attemptId: attempt.id, err: err.message },
+          'bankaya ulaşılamadı',
+        );
+        throw new AppError(502, 'bank_unavailable', 'Bankaya şu anda ulaşılamıyor, tekrar deneyin');
+      }
+
+      logger.info(
+        {
+          paymentIntentId: id,
+          attemptId: attempt.id,
+          last4,
+          approved: bankResult.approved,
+          declineCode: bankResult.declineCode,
+        },
+        bankResult.approved ? 'ödeme başarılı' : 'ödeme reddedildi',
+      );
+
+      // Bankanın sonucunu yazar. db verilmezse hemen kaydeder, tx verilirse pakete girer.
+      const saveResult = (db) =>
+        paymentIntentRepository.finishAttempt(
+          {
+            paymentIntentId: id,
+            attemptId: attempt.id,
+            approved: bankResult.approved,
+            declineCode: bankResult.declineCode,
+            bankAuthorizationId: bankResult.authorizationId,
+          },
+          db,
+        );
+
+      // 5) Sonucu yaz ve etiketin cevabını sakla — ikisi tek transaction'da
+      try {
+        return await idempotency.commit(idempotencyParams, async (tx) => {
+          const updated = await saveResult(tx);
+          // Ret de 200: işlem tamamlandı, sonuç "ret" (S1 kararı: a). Kafe status'a bakmalı.
+          return { status: 200, body: toResponse(updated) };
+        });
+      } catch (err) {
+        if (!isKeyConflict(err)) throw err;
+
+        // Kafe bu etiketi AYNI ANDA başka bir ödemede de kullanmış ve o bizden önce deftere yazmış.
+        // Paket bozuldu, saveResult da geri alındı. AMA banka parayı çekti!
+        // Sonucu etiketsiz, hemen kaydet; yoksa ödeme "processing"te takılı kalır.
+        await saveResult();
+
+        // Kafeye etiketin hatalı kullanıldığını söyle (check → 422 idempotency_key_reused)
+        return idempotency.check(idempotencyParams);
+      }
+    },
   };
+}
+
+/**
+ * Bankaya sor; cevap alınamazsa AYNI reference ile bir kez daha sor.
+ * Bu güvenli: banka aynı reference'ı ikinci kez çekmez, ilk seferin sonucunu söyler.
+ */
+async function authorizeWithRetry(bankClient, request) {
+  try {
+    return await bankClient.authorize(request);
+  } catch (err) {
+    if (!(err instanceof BankResultUnknownError)) throw err;
+  }
+
+  try {
+    return await bankClient.authorize(request);
+  } catch (err) {
+    // Dikkat: ikinci denemede banka kapalı çıksa bile İLK istek parayı çekmiş olabilir.
+    // Yani "kesin çekmedi" diyemeyiz, sonuç hâlâ bilinmiyor.
+    if (err instanceof BankUnavailableError) throw new BankResultUnknownError(err);
+    throw err;
+  }
+}
+
+/** Kart markası numaranın ilk hanesinden anlaşılır (basitleştirilmiş). */
+function cardBrand(number) {
+  if (number.startsWith('4')) return 'visa';
+  if (number.startsWith('5')) return 'mastercard';
+  return 'unknown';
 }
 
 /**
@@ -56,12 +233,16 @@ export function createPaymentIntentService({ paymentIntentRepository, idempotenc
  * - merchantId cevapta yok: kafe zaten kendisinin kim olduğunu biliyor
  */
 function toResponse(paymentIntent) {
+  const code = paymentIntent.lastPaymentErrorCode;
+
   return {
     id: paymentIntent.id,
     amount: Number(paymentIntent.amount),
     currency: paymentIntent.currency,
     description: paymentIntent.description,
     status: paymentIntent.status,
+    // Son deneme reddedildiyse nedeni; yoksa null
+    lastPaymentError: code ? { code, message: DECLINE_MESSAGES[code] ?? 'Ödeme reddedildi' } : null,
     createdAt: paymentIntent.createdAt,
   };
 }

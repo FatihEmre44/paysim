@@ -11,6 +11,18 @@ const createSchema = z.object({
   description: z.string().trim().min(1, 'description boş olamaz').max(500).optional(),
 });
 
+const confirmSchema = z.object({
+  card: z.object(
+    {
+      number: z.string().regex(/^\d{16}$/, 'card.number 16 haneli, boşluksuz olmalı'),
+      expMonth: z.number().int().min(1).max(12),
+      expYear: z.number().int().min(2000).max(2100),
+      cvc: z.string().regex(/^\d{3}$/, 'card.cvc 3 haneli olmalı'),
+    },
+    { error: 'card zorunlu' },
+  ),
+});
+
 export function createPaymentIntentController({ paymentIntentService }) {
   return {
     /**
@@ -43,6 +55,33 @@ export function createPaymentIntentController({ paymentIntentService }) {
       const paymentIntent = await paymentIntentService.get(req.merchantId, req.params.id);
 
       res.json(paymentIntent);
+    },
+
+    /**
+     * POST /payment-intents/:id/confirm
+     *   { "card": { "number": "4242424242424242", "expMonth": 12, "expYear": 2030, "cvc": "123" } }
+     *   Header: Idempotency-Key
+     *
+     *   → 200 status "succeeded"                                   (onay)
+     *   → 200 status "requires_payment_method" + lastPaymentError  (ret — başka kartla denenebilir)
+     *   → 404 payment_intent_not_found
+     *   → 409 payment_intent_unexpected_state  (zaten onaylanmış / iptal / şu an işleniyor)
+     *   → 502 bank_unavailable                 (bankaya ulaşılamadı, ödeme geri alındı)
+     */
+    async confirm(req, res) {
+      const idempotencyKey = requireIdempotencyKey(req);
+      const { card } = confirmSchema.parse(req.body);
+
+      const result = await paymentIntentService.confirm(
+        req.merchantId,
+        req.params.id,
+        card,
+        idempotencyKey,
+      );
+
+      if (result.replayed) res.set('Idempotent-Replayed', 'true');
+
+      res.status(result.status).json(result.body);
     },
   };
 }

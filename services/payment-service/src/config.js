@@ -15,6 +15,8 @@ const envSchema = z.object({
   // Varsayılanı YOK: veritabanı adresi olmadan servis açılmamalı
   DATABASE_URL: z.url(),
   // Servisler arası gizli parola (/internal/... endpoint'leri için). Kısa olursa tahmin edilebilir.
+  // bank-simulator'ın adresi (confirm'de kart sorgusu için)
+  BANK_SERVICE_URL: z.url(),
   INTERNAL_TOKEN: z.string().min(32, 'INTERNAL_TOKEN en az 32 karakter olmalı'),
 });
 

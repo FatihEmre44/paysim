@@ -33,6 +33,9 @@ export function createLogger({ service, level }) {
         '*.cardNumber',
         '*.cvv',
         '*.cvc',
+        // confirm isteğindeki { card: { number, cvc } }
+        '*.card.number',
+        '*.card.cvc',
         '*.apiKey',
         'req.headers.authorization',
         // express.json() hataları ham istek gövdesini err.body'de taşır

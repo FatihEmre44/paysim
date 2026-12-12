@@ -9,7 +9,7 @@ const config = loadConfig();
 const logger = createLogger({ service: 'payment', level: config.LOG_LEVEL });
 const prisma = createPrismaClient(config.DATABASE_URL);
 
-const container = createContainer({ prisma, logger });
+const container = createContainer({ prisma, logger, config });
 const app = createApp({ logger, config, container });
 
 const server = app.listen(config.PORT, () => {

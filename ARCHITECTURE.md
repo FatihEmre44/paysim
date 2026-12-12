@@ -76,7 +76,22 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 - Bir kafe başka bir kafenin ödemesini isterse **404** `payment_intent_not_found` döner (403 değil): "var ama senin değil" bilgisi sızmasın. Sorgu her zaman `id` **ve** `merchantId` ile yapılır.
 - `merchant_id` bir foreign key değildir; merchant tablosu başka servisin veritabanında. Kafenin varlığını gateway'deki API key kontrolü garanti eder.
 - Ret durumunda aynı intent **başka bir kartla** yeniden denenebilir.
-- Her deneme ayrı bir **attempt** kaydıdır. Bir intent'in birden fazla attempt'i olabilir.
+- Her deneme ayrı bir **attempt** kaydıdır (`payment_attempts`: durum, kart markası, son 4 hane, ret kodu, banka onay ID'si). Bir intent'in birden fazla attempt'i olabilir.
+
+**Confirm:**
+
+- İstek: `{ card: { number, expMonth, expYear, cvc } }` + `Idempotency-Key` başlığı (zorunlu).
+- Sadece `requires_payment_method` durumundaki bir intent onaylanabilir. Diğer durumlarda **409** `payment_intent_unexpected_state`. Durum geçişi tek SQL komutuyla yapılır (`UPDATE ... WHERE status = 'requires_payment_method'`), aynı anda gelen iki confirm'den sadece biri geçer.
+- Akış:
+  1. Intent `processing` durumuna geçer ve `pending` bir attempt oluşturulur. Bu **bankaya sormadan önce kaydedilir.**
+  2. Bankaya `reference = attempt ID` ile sorulur. Veritabanı transaction'ı bu sırada açık değildir.
+  3. Sonuç (attempt + intent + idempotency cevabı) tek transaction'da yazılır.
+- Sıralamanın sebebi: servis 2. adımda çökerse ödeme `processing` durumunda kalır ama **iki kez çekim olmaz.** Bankaya aynı attempt ID'siyle tekrar sorulursa banka ilk cevabı döner.
+- Banka reddederse cevap **200**, intent `requires_payment_method` durumuna döner ve `lastPaymentError: { code, message }` dolar. Başarılı denemede `lastPaymentError` `null` olur.
+- Banka hatalarında tek soru şudur: **"Banka parayı çekmiş olabilir mi?"**
+  - **Kesin çekmedi** (bağlantı reddedildi `ECONNREFUSED`/`ENOTFOUND`, veya banka 5xx döndü): attempt `failed` / `bank_unavailable` olur, intent `requires_payment_method` durumuna döner ve cevap **502** `bank_unavailable`. Bu cevap idempotency'ye kaydedilmez, aynı key ile tekrar denenebilir.
+  - **Bilinmiyor** (5 sn zaman aşımı, bağlantı yarıda koptu): bankaya **aynı reference ile** bir kez daha sorulur. Banka aynı reference'ı iki kez çekmediği için bu güvenlidir. Yine cevap alınamazsa intent **`processing` durumunda bırakılır** ve cevap **502** `bank_result_unknown`. Geri alınsaydı kafe yeni bir attempt'le (yeni reference'la) tekrar dener ve para iki kez çekilirdi. Takılı kalan ödemeleri bankaya sorup düzelten iş (reconciliation) Faz 2'de eklenecek.
+- Idempotency parmak izine kartın **sadece son 4 hanesi ve son kullanma tarihi** girer. Tam kart numarası ve CVV hash'lenmiş olarak bile saklanmaz.
 
 ### 4.3 Kart bilgisi
 

@@ -46,12 +46,49 @@ model PaymentIntent {
 
   status PaymentIntentStatus @default(requires_payment_method)
 
+  // Son denemenin ret kodu ("insufficient_funds" vb.). Başarılı olunca temizlenir.
+  lastPaymentErrorCode String? @map("last_payment_error_code")
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  attempts PaymentAttempt[] // bir ödemenin birden fazla denemesi olabilir
 
   // Kafe kendi ödemelerini sorgulayacak → merchant_id'ye göre hızlı arama
   @@index([merchantId])
   @@map("payment_intents")
+}
+
+enum PaymentAttemptStatus {
+  pending // bankaya soruluyor
+  succeeded
+  failed
+
+  @@map("payment_attempt_status")
+}
+
+// Her confirm = bir deneme. Ret alan ödeme başka kartla tekrar denenince yeni bir satır eklenir.
+model PaymentAttempt {
+  id              String @id // "att_..." — bankaya "reference" olarak da bu gidiyor
+  paymentIntentId String @map("payment_intent_id")
+
+  status PaymentAttemptStatus @default(pending)
+
+  // Kart bilgisinden SADECE bunlar saklanır. Numaranın tamamı ve CVC asla.
+  cardBrand String @map("card_brand") // "visa", "mastercard"
+  cardLast4 String @map("card_last4")
+
+  declineCode         String? @map("decline_code") // ret kodu (onaylandıysa boş)
+  bankAuthorizationId String? @map("bank_authorization_id") // bankanın verdiği "auth_..."
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  // Aynı veritabanında olduğu için burada GERÇEK bir foreign key var
+  paymentIntent PaymentIntent @relation(fields: [paymentIntentId], references: [id])
+
+  @@index([paymentIntentId])
+  @@map("payment_attempts")
 }
 
 // Idempotency-Key kayıtları: "bu etiketle gelen isteğe şu cevabı vermiştik"

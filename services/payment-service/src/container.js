@@ -1,3 +1,4 @@
+import { createBankClient } from './clients/bank-client.js';
 import { createPaymentIntentController } from './controllers/payment-intent.controller.js';
 import { createIdempotency } from './lib/idempotency.js';
 import { createPaymentIntentRepository } from './repositories/payment-intent.repository.js';
@@ -8,12 +9,17 @@ import { createPaymentIntentService } from './services/payment-intent.service.js
  *
  *   prisma → repository → service → controller
  */
-export function createContainer({ prisma, logger }) {
+export function createContainer({ prisma, logger, config }) {
   const idempotency = createIdempotency(prisma);
+  const bankClient = createBankClient({
+    baseUrl: config.BANK_SERVICE_URL,
+    internalToken: config.INTERNAL_TOKEN,
+  });
 
   const paymentIntentRepository = createPaymentIntentRepository(prisma);
   const paymentIntentService = createPaymentIntentService({
     paymentIntentRepository,
+    bankClient,
     idempotency,
     logger,
   });
