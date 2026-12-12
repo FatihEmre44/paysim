@@ -83,6 +83,13 @@ export function createPaymentIntentController({ paymentIntentService }) {
 
       res.status(result.status).json(result.body);
     },
+
+    // Gövde yok, Idempotency-Key yok: sadece URL'deki id
+    async cancel(req, res) {
+      const paymentIntent = await paymentIntentService.cancel(req.merchantId, req.params.id);
+
+      res.json(paymentIntent);
+    },
   };
 }
 

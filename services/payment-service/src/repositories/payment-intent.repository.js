@@ -71,5 +71,20 @@ export function createPaymentIntentRepository(prisma) {
         },
       });
     },
+
+    /**
+     * Ödemeyi iptal eder — ama SADECE hâlâ "requires_payment_method" durumundaysa.
+     * Tek komutla (startAttempt gibi): aynı anda gelen bir confirm ödemeyi "processing"e
+     * geçirdiyse bu UPDATE 0 satır görür, bankaya giden ödeme iptal EDİLEMEZ.
+     * Döner: true → iptal edildi, false → durum uymadı (veya ödeme yok / başka kafenin)
+     */
+    async cancel(id, merchantId, db = prisma) {
+      const { count } = await db.paymentIntent.updateMany({
+        where: { id, merchantId, status: 'requires_payment_method' },
+        data: { status: 'canceled' },
+      });
+
+      return count > 0;
+    },
   };
 }

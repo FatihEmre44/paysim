@@ -15,7 +15,6 @@ const DECLINE_MESSAGES = {
 
 /**
  * SERVICE: ödeme niyetleriyle ilgili iş kuralları.
- * (cancel sonraki parçada buraya eklenecek.)
  */
 export function createPaymentIntentService({
   paymentIntentRepository,
@@ -195,6 +194,39 @@ export function createPaymentIntentService({
         // Kafeye etiketin hatalı kullanıldığını söyle (check → 422 idempotency_key_reused)
         return idempotency.check(idempotencyParams);
       }
+    },
+
+    /**
+     * Ödemeyi iptal et. Idempotency-Key gerekmez: iki kez iptal etmek, bir kez iptal etmekle aynı.
+     *   requires_payment_method → canceled, 200
+     *   zaten canceled          → 200 (aynı cevap)
+     *   processing / succeeded  → 409
+     *   yok / başka kafenin     → 404
+     */
+    async cancel(merchantId, id) {
+      // Önce DENE (tek komut), sonra son durumu oku. Tersini yapsaydık (oku → JS'te kontrol → yaz)
+      // okuma ile yazma arasında gelen bir confirm'ü fark etmez, bankaya giden ödemeyi iptal ederdik.
+      const canceledNow = await paymentIntentRepository.cancel(id, merchantId);
+
+      const paymentIntent = await paymentIntentRepository.findForMerchant(id, merchantId);
+      if (!paymentIntent) {
+        throw new AppError(404, 'payment_intent_not_found', 'Ödeme bulunamadı');
+      }
+
+      // Şimdi iptal ettik ya da zaten iptal edilmişti → ikisi de başarı
+      if (paymentIntent.status !== 'canceled') {
+        throw new AppError(
+          409,
+          'payment_intent_unexpected_state',
+          `Bu ödeme "${paymentIntent.status}" durumunda, iptal edilemez`,
+        );
+      }
+
+      if (canceledNow) {
+        logger.info({ paymentIntentId: id, merchantId }, 'ödeme iptal edildi');
+      }
+
+      return toResponse(paymentIntent);
     },
   };
 }

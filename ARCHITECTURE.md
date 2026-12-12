@@ -93,6 +93,13 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
   - **Bilinmiyor** (5 sn zaman aşımı, bağlantı yarıda koptu): bankaya **aynı reference ile** bir kez daha sorulur. Banka aynı reference'ı iki kez çekmediği için bu güvenlidir. Yine cevap alınamazsa intent **`processing` durumunda bırakılır** ve cevap **502** `bank_result_unknown`. Geri alınsaydı kafe yeni bir attempt'le (yeni reference'la) tekrar dener ve para iki kez çekilirdi. Takılı kalan ödemeleri bankaya sorup düzelten iş (reconciliation) Faz 2'de eklenecek.
 - Idempotency parmak izine kartın **sadece son 4 hanesi ve son kullanma tarihi** girer. Tam kart numarası ve CVV hash'lenmiş olarak bile saklanmaz.
 
+**Cancel:**
+
+- `POST /payment-intents/:id/cancel`. Gövde ve Idempotency-Key yok, iki kez iptal etmek bir kez iptal etmekle aynı.
+- `requires_payment_method` → `canceled`, **200**. Zaten `canceled` ise yine **200** ve aynı cevap.
+- `processing` veya `succeeded` → **409** `payment_intent_unexpected_state`. Bankaya gitmiş bir ödeme iptal edilemez (geri ödeme Faz 2'de).
+- Durum geçişi tek SQL komutuyla yapılır (`UPDATE ... WHERE status = 'requires_payment_method'`), son durum ondan sonra okunur. Aynı anda gelen cancel ve confirm'den sadece biri kazanır.
+
 ### 4.3 Kart bilgisi
 
 - `confirm` isteğinde kart numarası, son kullanma tarihi ve CVV düz olarak gelir (kartlar sahtedir).
