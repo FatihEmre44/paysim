@@ -1,3 +1,4 @@
+import { createPaymentSucceeded, Topics } from '@paymentsim/events';
 import { AppError } from '@paymentsim/http';
 import { BankResultUnknownError, BankUnavailableError } from '../clients/bank-client.js';
 import { isKeyConflict } from '../lib/idempotency.js';
@@ -18,6 +19,8 @@ const DECLINE_MESSAGES = {
  */
 export function createPaymentIntentService({
   paymentIntentRepository,
+  outboxRepository,
+  transaction, // (fn) => prisma.$transaction(fn) — service prisma'yı doğrudan görmesin diye
   bankClient,
   idempotency,
   logger,
@@ -163,9 +166,9 @@ export function createPaymentIntentService({
         bankResult.approved ? 'ödeme başarılı' : 'ödeme reddedildi',
       );
 
-      // Bankanın sonucunu yazar. db verilmezse hemen kaydeder, tx verilirse pakete girer.
-      const saveResult = (db) =>
-        paymentIntentRepository.finishAttempt(
+      // Bankanın sonucunu yazar. HER ZAMAN bir transaction'ın içinden (tx ile) çağrılır.
+      const saveResult = async (tx) => {
+        const updated = await paymentIntentRepository.finishAttempt(
           {
             paymentIntentId: id,
             attemptId: attempt.id,
@@ -173,8 +176,27 @@ export function createPaymentIntentService({
             declineCode: bankResult.declineCode,
             bankAuthorizationId: bankResult.authorizationId,
           },
-          db,
+          tx,
         );
+
+        if (bankResult.approved) {
+          // account-service'e "ödeme başarılı" mektubu. Sadece sözleşmedeki 4 alan
+          // (packages/events) — description gibi kafeye özel bilgiler başka servise gitmez.
+          const event = createPaymentSucceeded({
+            paymentIntentId: updated.id,
+            merchantId: updated.merchantId,
+            amount: Number(updated.amount), // BigInt JSON'a yazılamaz
+            currency: updated.currency,
+          });
+
+          await outboxRepository.add(
+            { topic: Topics.PAYMENT_EVENTS, key: updated.id, event },
+            tx, // Ödeme ve mektup AYNI transaction'da yazılmalı
+          );
+        }
+
+        return updated;
+      };
 
       // 5) Sonucu yaz ve etiketin cevabını sakla — ikisi tek transaction'da
       try {
@@ -188,8 +210,8 @@ export function createPaymentIntentService({
 
         // Kafe bu etiketi AYNI ANDA başka bir ödemede de kullanmış ve o bizden önce deftere yazmış.
         // Paket bozuldu, saveResult da geri alındı. AMA banka parayı çekti!
-        // Sonucu etiketsiz, hemen kaydet; yoksa ödeme "processing"te takılı kalır.
-        await saveResult();
+        // Sonucu etiketsiz ama yine tek pakette kaydet; yoksa ödeme "processing"te takılı kalır.
+        await transaction((tx) => saveResult(tx));
 
         // Kafeye etiketin hatalı kullanıldığını söyle (check → 422 idempotency_key_reused)
         return idempotency.check(idempotencyParams);

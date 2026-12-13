@@ -116,3 +116,22 @@ model IdempotencyKey {
   @@id([merchantId, key])
   @@map("idempotency_keys")
 }
+
+// OUTBOX: Kafka'ya gönderilecek "mektuplar".
+// Mektup Kafka'ya DOĞRUDAN gönderilmez; önce iş verisiyle (ödeme succeeded) AYNI transaction'da
+// buraya yazılır. Böylece "ödeme kaydedildi ama mektup kayboldu" durumu imkânsız olur.
+// Relay (5b) gönderilmemiş mektupları (publishedAt = null) okuyup Kafka'ya basar.
+model OutboxEvent {
+  id    String @id // event'in kendi ID'si (eventId, uuid) — consumer tekrar kontrolünü bununla yapar
+  topic String // hangi kutuya? ("payment.events")
+  key   String // Kafka mesaj key'i: paymentIntentId (aynı ödemenin mesajları sırayla gider)
+
+  // Mektubun tamamı (zarf + içerik): { eventId, type, version, occurredAt, payload }
+  payload Json @db.Json
+
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3) // null → henüz gönderilmedi
+
+  @@index([publishedAt, createdAt])
+  @@map("outbox_events")
+}

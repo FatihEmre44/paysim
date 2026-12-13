@@ -301,6 +301,9 @@ importers:
 
   services/payment-service:
     dependencies:
+      '@paymentsim/events':
+        specifier: workspace:*
+        version: link:../../packages/events
       '@paymentsim/http':
         specifier: workspace:*
         version: link:../../packages/http

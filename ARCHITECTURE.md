@@ -159,7 +159,7 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 
 ### 5.3 Güvenilirlik desenleri
 
-- **Transactional Outbox:** Event'ler Kafka'ya doğrudan gönderilmez. İş verisiyle **aynı transaction** içinde `outbox` tablosuna yazılır.
+- **Transactional Outbox:** Event'ler Kafka'ya doğrudan gönderilmez. İş verisiyle **aynı transaction** içinde `outbox_events` tablosuna yazılır (`id` = eventId, `topic`, `key` = paymentIntentId, `payload` = zarfın tamamı, `published_at` = null → henüz gönderilmedi). Confirm başarılı olunca `PaymentSucceeded` mektubu, ödemenin `succeeded` olduğu transaction'da yazılır. Ret ve iptal mektup üretmez. Mektupta sadece sözleşmedeki alanlar bulunur (kafenin `description`'ı gibi bilgiler başka servise gitmez).
 - **Outbox relay:** Servis içindeki bir **polling** döngüsü, gönderilmemiş kayıtları periyodik olarak okur ve Kafka'ya basar.
 - **Consumer idempotency:** İşlenen mesaj ID'leri bir `processed_messages` (inbox) tablosunda tutulur. Tekrar gelen mesaj atlanır.
 - **API idempotency:** `Idempotency-Key` header'ı kullanılır. Kayıtlar **Postgres'te**, iş verisiyle aynı transaction içinde tutulur (Redis'te değil).

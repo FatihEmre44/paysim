@@ -1,6 +1,7 @@
 import { createBankClient } from './clients/bank-client.js';
 import { createPaymentIntentController } from './controllers/payment-intent.controller.js';
 import { createIdempotency } from './lib/idempotency.js';
+import { createOutboxRepository } from './repositories/outbox.repository.js';
 import { createPaymentIntentRepository } from './repositories/payment-intent.repository.js';
 import { createPaymentIntentService } from './services/payment-intent.service.js';
 
@@ -17,8 +18,11 @@ export function createContainer({ prisma, logger, config }) {
   });
 
   const paymentIntentRepository = createPaymentIntentRepository(prisma);
+  const outboxRepository = createOutboxRepository(prisma);
   const paymentIntentService = createPaymentIntentService({
     paymentIntentRepository,
+    outboxRepository,
+    transaction: (fn) => prisma.$transaction(fn),
     bankClient,
     idempotency,
     logger,
