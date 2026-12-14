@@ -1,16 +1,34 @@
 import { KafkaJS } from '@confluentinc/kafka-javascript';
 
 /**
- * Kafka (Redpanda) bağlantı nesnesini oluşturur.
- * Bundan producer (mesaj gönderen) ve admin (topic açan) üretilir.
+ * Bütün servislerin ortak Kafka (Redpanda) kodu. Sadece ALTYAPI burada durur
+ * (bağlantı, log, topic açma); iş mantığı her servisin kendisinde kalır.
  *
  *   const kafka = createKafka({ brokers: ['localhost:19092'], clientId: 'payment-service', logger });
  *   const producer = kafka.producer();
+ *   const consumer = kafka.consumer({ kafkaJS: { groupId: 'account-service' } });
  */
 export function createKafka({ brokers, clientId, logger }) {
   return new KafkaJS.Kafka({
     kafkaJS: { brokers, clientId, logger: toKafkaLogger(logger) },
   });
+}
+
+/**
+ * Topic'ler yoksa açar; varsa dokunmaz. Servisler açılırken çağırır.
+ * Kafka'ya ulaşılamazsa hata fırlatır (çağıran tekrar dener).
+ */
+export async function ensureTopics(kafka, topics, { partitions = 3, logger } = {}) {
+  const admin = kafka.admin();
+  await admin.connect();
+  try {
+    const created = await admin.createTopics({
+      topics: topics.map((topic) => ({ topic, numPartitions: partitions })),
+    });
+    if (created) logger?.info({ topics }, "Kafka topic'leri oluşturuldu");
+  } finally {
+    await admin.disconnect();
+  }
 }
 
 /**

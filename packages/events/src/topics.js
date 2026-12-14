@@ -8,4 +8,7 @@
  */
 export const Topics = Object.freeze({
   PAYMENT_EVENTS: 'payment.events',
+  // Bozuk mektup kutusu (dead-letter): işlenemeyen payment.events mektupları buraya atılır.
+  // Kaybolmazlar; sonradan incelenip düzeltilebilir.
+  PAYMENT_EVENTS_DLQ: 'payment.events.dlq',
 });

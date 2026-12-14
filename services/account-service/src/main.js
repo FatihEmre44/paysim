@@ -15,23 +15,27 @@ const config = loadConfig();
 const logger = createLogger({ service: 'account', level: config.LOG_LEVEL });
 const prisma = createPrismaClient(config.DATABASE_URL);
 
-const container = createContainer({ prisma });
+const container = createContainer({ prisma, logger, config });
 const app = createApp({ logger, config, container });
 
 const server = app.listen(config.PORT, () => {
   logger.info(`account-service ${config.PORT} portunda çalışıyor`);
 });
 
+// Ödeme mektuplarını dinlemeye başla. Kafka kapalıysa beklemiyoruz: API açılır, consumer tekrar dener.
+container.paymentEventsConsumer.start();
+
 /**
  * Graceful shutdown (nazikçe kapanma):
  * Ctrl+C (SIGINT) veya Docker'ın durdurma sinyali (SIGTERM) gelince
  * yeni istek almayı bırak, yarıdaki istekleri bitir, sonra çık.
- * İleride Kafka bağlantısını da burada kapatacağız.
  */
 function shutdown(signal) {
   logger.info(`${signal} alındı, kapanıyor...`);
 
   server.close(async () => {
+    // Sıra önemli: önce consumer (veritabanını kullanıyor), sonra veritabanı
+    await container.paymentEventsConsumer.stop();
     await prisma.$disconnect(); // veritabanı bağlantılarını düzgünce kapat
     logger.info('kapandı');
     process.exit(0); // 0 = "sorunsuz kapandım"

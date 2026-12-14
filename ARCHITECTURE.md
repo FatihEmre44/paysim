@@ -168,6 +168,11 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
   - **Kafka'ya bağımlılık:** Kafka kapalıysa ödeme API'si çalışmaya devam eder. Mektuplar kutuda birikir, relay 5 saniyede bir tekrar dener, Kafka gelince hepsini gönderir. Kapanışta (graceful shutdown) önce relay durur, sonra veritabanı bağlantısı kapanır.
   - Birden fazla payment-service kopyası çalışırsa aynı mektubu iki kopya da gönderebilir. En az bir kez teslimat zaten bunu kabul ettiği için sorun değildir.
 - **Consumer idempotency:** İşlenen mesaj ID'leri bir `processed_messages` (inbox) tablosunda tutulur. Tekrar gelen mesaj atlanır.
+  - account-service consumer'ı (`src/workers/payment-events.consumer.js`, group `account-service`, ilk açılışta topic'in başından okur) her mektup için **tek transaction'da** inbox kaydını yazar ve bakiyeyi artırır. Aynı `eventId` ikinci kez gelirse inbox P2002 verir → `duplicate`, hiçbir şey değişmez.
+  - Kafka'ya "işledim" bilgisi (offset) ancak işlem başarıyla bitince kaydedilir. Arada çökerse mektup tekrar gelir ve inbox onu ayıklar.
+  - **Bozuk mektup kutusu (dead-letter):** JSON olmayan, Zod şemasına uymayan ya da kafesi (bakiye satırı) bulunamayan mektuplar `payment.events.dlq` topic'ine atılır (nedeni `reason` header'ında). Diğer mektuplar beklemez. Kafe bulunamazsa transaction geri alınır, inbox'a kayıt düşmez; böylece mektup düzeltildikten sonra tekrar işlenebilir.
+  - **Geçici hatalar** (veritabanı kapalı vs.): 5 saniye beklenir, aynı mektup tekrar denenir. Mektup asla atlanmaz.
+  - Kafka kapalıysa account-service API'si çalışmaya devam eder, consumer bağlanana kadar 5 saniyede bir tekrar dener.
 - **API idempotency:** `Idempotency-Key` header'ı kullanılır. Kayıtlar **Postgres'te**, iş verisiyle aynı transaction içinde tutulur (Redis'te değil).
 - **Bakiye güncelleme:** Race condition'a karşı atomik artırma (`increment`) kullanılır. Gerekirse `SELECT ... FOR UPDATE` ile satır kilitlenir.
 
@@ -204,7 +209,8 @@ paymentsim/
 ├── packages/
 │   ├── events/            ← ortak event şemaları (Zod)
 │   ├── logger/            ← ortak pino logger
-│   └── http/              ← ortak hata yönetimi, istek logu, iç servis koruması
+│   ├── http/              ← ortak hata yönetimi, istek logu, iç servis koruması
+│   └── kafka/             ← ortak Kafka bağlantısı, log yönlendirme, topic açma (sadece altyapı)
 ├── docker-compose.yml
 ├── pnpm-workspace.yaml
 └── ARCHITECTURE.md

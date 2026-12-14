@@ -1,7 +1,7 @@
 import { Topics } from '@paymentsim/events';
+import { createKafka } from '@paymentsim/kafka';
 import { createBankClient } from './clients/bank-client.js';
 import { createPaymentIntentController } from './controllers/payment-intent.controller.js';
-import { createKafka } from './kafka.js';
 import { createIdempotency } from './lib/idempotency.js';
 import { createOutboxRepository } from './repositories/outbox.repository.js';
 import { createPaymentIntentRepository } from './repositories/payment-intent.repository.js';

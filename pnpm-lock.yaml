@@ -213,6 +213,12 @@ importers:
         specifier: ^11.0.0
         version: 11.0.0
 
+  packages/kafka:
+    dependencies:
+      '@confluentinc/kafka-javascript':
+        specifier: ^1.11.1
+        version: 1.11.1
+
   packages/logger:
     dependencies:
       pino:
@@ -224,9 +230,15 @@ importers:
 
   services/account-service:
     dependencies:
+      '@paymentsim/events':
+        specifier: workspace:*
+        version: link:../../packages/events
       '@paymentsim/http':
         specifier: workspace:*
         version: link:../../packages/http
+      '@paymentsim/kafka':
+        specifier: workspace:*
+        version: link:../../packages/kafka
       '@paymentsim/logger':
         specifier: workspace:*
         version: link:../../packages/logger
@@ -301,15 +313,15 @@ importers:
 
   services/payment-service:
     dependencies:
-      '@confluentinc/kafka-javascript':
-        specifier: ^1.11.1
-        version: 1.11.1
       '@paymentsim/events':
         specifier: workspace:*
         version: link:../../packages/events
       '@paymentsim/http':
         specifier: workspace:*
         version: link:../../packages/http
+      '@paymentsim/kafka':
+        specifier: workspace:*
+        version: link:../../packages/kafka
       '@paymentsim/logger':
         specifier: workspace:*
         version: link:../../packages/logger

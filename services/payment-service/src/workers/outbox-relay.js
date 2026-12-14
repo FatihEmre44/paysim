@@ -12,10 +12,11 @@
  * Kafka kapalıysa ödeme API'si ÇALIŞMAYA DEVAM EDER: mektuplar kutuda birikir,
  * postacı Kafka gelene kadar tekrar dener. Outbox'ın bütün amacı bu.
  */
+import { ensureTopics } from '@paymentsim/kafka';
+
 const BATCH_SIZE = 100;
 const POLL_INTERVAL_MS = 1000;
 const RETRY_AFTER_ERROR_MS = 5000;
-const PARTITIONS = 3;
 
 export function createOutboxRelay({ kafka, outboxRepository, topics, logger }) {
   const producer = kafka.producer();
@@ -26,17 +27,7 @@ export function createOutboxRelay({ kafka, outboxRepository, topics, logger }) {
 
   // Topic'ler yoksa açar (S2 kararı: a), sonra producer'ı bağlar
   async function connect() {
-    const admin = kafka.admin();
-    await admin.connect();
-    try {
-      const created = await admin.createTopics({
-        topics: topics.map((topic) => ({ topic, numPartitions: PARTITIONS })),
-      });
-      if (created) logger.info({ topics }, "Kafka topic'leri oluşturuldu");
-    } finally {
-      await admin.disconnect();
-    }
-
+    await ensureTopics(kafka, topics, { logger });
     await producer.connect();
     connected = true;
     logger.info("outbox relay Kafka'ya bağlandı");

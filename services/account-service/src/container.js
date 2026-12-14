@@ -1,12 +1,15 @@
+import { createKafka } from '@paymentsim/kafka';
 import { createApiKeyController } from './controllers/api-key.controller.js';
 import { createBalanceController } from './controllers/balance.controller.js';
 import { createMerchantController } from './controllers/merchant.controller.js';
 import { createApiKeyRepository } from './repositories/api-key.repository.js';
 import { createBalanceRepository } from './repositories/balance.repository.js';
 import { createMerchantRepository } from './repositories/merchant.repository.js';
+import { createProcessedMessageRepository } from './repositories/processed-message.repository.js';
 import { createApiKeyService } from './services/api-key.service.js';
 import { createBalanceService } from './services/balance.service.js';
 import { createMerchantService } from './services/merchant.service.js';
+import { createPaymentEventsConsumer } from './workers/payment-events.consumer.js';
 
 /**
  * Bütün parçaları birbirine bağladığımız TEK yer.
@@ -17,7 +20,7 @@ import { createMerchantService } from './services/merchant.service.js';
  * Böylece "kim neye bağlı?" sorusunun cevabı bu dosyada bir bakışta görünür
  * ve testlerde gerçek veritabanı yerine sahte bir repository verebiliriz.
  */
-export function createContainer({ prisma }) {
+export function createContainer({ prisma, logger, config }) {
   // merchant kaydı
   const merchantRepository = createMerchantRepository(prisma);
   const merchantService = createMerchantService({ merchantRepository });
@@ -30,8 +33,21 @@ export function createContainer({ prisma }) {
 
   // bakiye
   const balanceRepository = createBalanceRepository(prisma);
-  const balanceService = createBalanceService({ balanceRepository });
+  const processedMessageRepository = createProcessedMessageRepository(prisma);
+  const balanceService = createBalanceService({
+    balanceRepository,
+    processedMessageRepository,
+    transaction: (fn) => prisma.$transaction(fn),
+  });
   const balanceController = createBalanceController({ balanceService });
 
-  return { merchantController, apiKeyController, balanceController };
+  // Kafka'dan ödeme mektuplarını alıp bakiyeyi artıran consumer (main.js başlatır/durdurur)
+  const kafka = createKafka({ brokers: config.KAFKA_BROKERS, clientId: 'account-service', logger });
+  const paymentEventsConsumer = createPaymentEventsConsumer({
+    kafka,
+    balanceService,
+    logger: logger.child({ component: 'payment-events-consumer' }),
+  });
+
+  return { merchantController, apiKeyController, balanceController, paymentEventsConsumer };
 }
