@@ -7,3 +7,4 @@ packages:
 allowBuilds:
   prisma: true
   '@prisma/engines': true
+  '@confluentinc/kafka-javascript': true

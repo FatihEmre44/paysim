@@ -24,5 +24,28 @@ export function createOutboxRepository(prisma) {
         },
       });
     },
+
+    /**
+     * Relay için: henüz gönderilmemiş mektuplar, en eskiden başlayarak en fazla `limit` tane.
+     *   SELECT * FROM outbox_events WHERE published_at IS NULL ORDER BY created_at LIMIT ?
+     * (@@index([publishedAt, createdAt]) tam bu sorgu için)
+     */
+    async findUnpublished(limit) {
+      return prisma.outboxEvent.findMany({
+        where: { publishedAt: null },
+        orderBy: { createdAt: 'asc' },
+        take: limit,
+      });
+    },
+
+    /**
+     * Relay için: Kafka "aldım" dedikten sonra mektuplara "gönderildi" damgası vurur.
+     */
+    async markPublished(ids) {
+      await prisma.outboxEvent.updateMany({
+        where: { id: { in: ids } },
+        data: { publishedAt: new Date() },
+      });
+    },
   };
 }

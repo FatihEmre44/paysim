@@ -16,11 +16,16 @@ const server = app.listen(config.PORT, () => {
   logger.info(`payment-service ${config.PORT} portunda çalışıyor`);
 });
 
+// Postacıyı başlat. Kafka kapalıysa beklemiyoruz: API açılır, postacı arka planda tekrar dener.
+container.outboxRelay.start();
+
 // Graceful shutdown — account-service'teki ile aynı mantık
 function shutdown(signal) {
   logger.info(`${signal} alındı, kapanıyor...`);
 
   server.close(async () => {
+    // Sıra önemli: önce postacı (veritabanını kullanıyor), sonra veritabanı
+    await container.outboxRelay.stop();
     await prisma.$disconnect();
     logger.info('kapandı');
     process.exit(0);

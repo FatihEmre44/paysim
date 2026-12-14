@@ -1,9 +1,12 @@
+import { Topics } from '@paymentsim/events';
 import { createBankClient } from './clients/bank-client.js';
 import { createPaymentIntentController } from './controllers/payment-intent.controller.js';
+import { createKafka } from './kafka.js';
 import { createIdempotency } from './lib/idempotency.js';
 import { createOutboxRepository } from './repositories/outbox.repository.js';
 import { createPaymentIntentRepository } from './repositories/payment-intent.repository.js';
 import { createPaymentIntentService } from './services/payment-intent.service.js';
+import { createOutboxRelay } from './workers/outbox-relay.js';
 
 /**
  * Parçaları birbirine bağladığımız tek yer.
@@ -29,5 +32,14 @@ export function createContainer({ prisma, logger, config }) {
   });
   const paymentIntentController = createPaymentIntentController({ paymentIntentService });
 
-  return { paymentIntentController };
+  // Postacı: outbox'taki mektupları Kafka'ya götürür (main.js başlatır/durdurur)
+  const kafka = createKafka({ brokers: config.KAFKA_BROKERS, clientId: 'payment-service', logger });
+  const outboxRelay = createOutboxRelay({
+    kafka,
+    outboxRepository,
+    topics: [Topics.PAYMENT_EVENTS],
+    logger: logger.child({ component: 'outbox-relay' }),
+  });
+
+  return { paymentIntentController, outboxRelay };
 }

@@ -160,7 +160,13 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 ### 5.3 Güvenilirlik desenleri
 
 - **Transactional Outbox:** Event'ler Kafka'ya doğrudan gönderilmez. İş verisiyle **aynı transaction** içinde `outbox_events` tablosuna yazılır (`id` = eventId, `topic`, `key` = paymentIntentId, `payload` = zarfın tamamı, `published_at` = null → henüz gönderilmedi). Confirm başarılı olunca `PaymentSucceeded` mektubu, ödemenin `succeeded` olduğu transaction'da yazılır. Ret ve iptal mektup üretmez. Mektupta sadece sözleşmedeki alanlar bulunur (kafenin `description`'ı gibi bilgiler başka servise gitmez).
-- **Outbox relay:** Servis içindeki bir **polling** döngüsü, gönderilmemiş kayıtları periyodik olarak okur ve Kafka'ya basar.
+- **Outbox relay:** Servis içindeki bir **polling** döngüsü, gönderilmemiş kayıtları periyodik olarak okur ve Kafka'ya basar (`src/workers/outbox-relay.js`, kütüphane `@confluentinc/kafka-javascript`).
+  - Her saniye en eski 100 mektubu okur (`published_at IS NULL ORDER BY created_at`). Paket doluysa beklemeden devam eder. Turlar üst üste binmez (`setInterval` değil, tur bitince `setTimeout`).
+  - `published_at`, ancak Kafka mesajları kaydettikten **sonra** yazılır. Gönderilmiş mektuplar silinmez.
+  - **En az bir kez teslimat:** Kafka "aldım" dedikten sonra, damga vurulmadan önce servis çökerse mektup tekrar gönderilir. Tekrarı alıcı ayıklar (aşağıda consumer idempotency). "Tam bir kez" için Kafka transaction'ları gerekir; karmaşıklığı nedeniyle seçilmedi.
+  - Topic'leri relay açılırken kendisi oluşturur (yoksa): `payment.events`, 3 partition.
+  - **Kafka'ya bağımlılık:** Kafka kapalıysa ödeme API'si çalışmaya devam eder. Mektuplar kutuda birikir, relay 5 saniyede bir tekrar dener, Kafka gelince hepsini gönderir. Kapanışta (graceful shutdown) önce relay durur, sonra veritabanı bağlantısı kapanır.
+  - Birden fazla payment-service kopyası çalışırsa aynı mektubu iki kopya da gönderebilir. En az bir kez teslimat zaten bunu kabul ettiği için sorun değildir.
 - **Consumer idempotency:** İşlenen mesaj ID'leri bir `processed_messages` (inbox) tablosunda tutulur. Tekrar gelen mesaj atlanır.
 - **API idempotency:** `Idempotency-Key` header'ı kullanılır. Kayıtlar **Postgres'te**, iş verisiyle aynı transaction içinde tutulur (Redis'te değil).
 - **Bakiye güncelleme:** Race condition'a karşı atomik artırma (`increment`) kullanılır. Gerekirse `SELECT ... FOR UPDATE` ile satır kilitlenir.

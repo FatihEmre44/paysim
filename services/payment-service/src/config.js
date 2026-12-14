@@ -18,6 +18,11 @@ const envSchema = z.object({
   // bank-simulator'ın adresi (confirm'de kart sorgusu için)
   BANK_SERVICE_URL: z.url(),
   INTERNAL_TOKEN: z.string().min(32, 'INTERNAL_TOKEN en az 32 karakter olmalı'),
+  // Kafka (Redpanda) adresleri, virgülle ayrılmış: "host1:19092,host2:19092" → ['host1:19092', 'host2:19092']
+  KAFKA_BROKERS: z
+    .string()
+    .default('localhost:19092')
+    .transform((value) => value.split(',').map((broker) => broker.trim())),
 });
 
 export function loadConfig() {

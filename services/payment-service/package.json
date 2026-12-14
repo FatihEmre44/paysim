@@ -14,6 +14,7 @@
     "postinstall": "prisma generate"
   },
   "dependencies": {
+    "@confluentinc/kafka-javascript": "^1.11.1",
     "@paymentsim/events": "workspace:*",
     "@paymentsim/http": "workspace:*",
     "@paymentsim/logger": "workspace:*",
