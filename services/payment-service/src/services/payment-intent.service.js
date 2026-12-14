@@ -142,12 +142,18 @@ export function createPaymentIntentService({
         if (!(err instanceof BankUnavailableError)) throw err;
 
         // Banka parayı KESİN çekmedi → ödemeyi geri al, kafe tekrar deneyebilsin (S2 kararı: a)
-        await paymentIntentRepository.finishAttempt({
-          paymentIntentId: id,
-          attemptId: attempt.id,
-          approved: false,
-          declineCode: 'bank_unavailable',
-        });
+        // tx: finishAttempt iki yazma yapıyor (attempt + intent); arada kesilirse ödeme "processing"te takılı kalırdı
+        await transaction((tx) =>
+          paymentIntentRepository.finishAttempt(
+            {
+              paymentIntentId: id,
+              attemptId: attempt.id,
+              approved: false,
+              declineCode: 'bank_unavailable',
+            },
+            tx,
+          ),
+        );
         logger.warn(
           { paymentIntentId: id, attemptId: attempt.id, err: err.message },
           'bankaya ulaşılamadı',
