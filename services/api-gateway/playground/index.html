@@ -1,0 +1,729 @@
+<!doctype html>
+<!--
+  paymentsim PLAYGROUND — API'yi elle denemek için küçük test arayüzü.
+
+  Gateway geliştirme ortamında sunar: http://localhost:3000/playground
+  Production'da KAPALI. Build yok, kütüphane yok: tek HTML dosyası.
+
+  Sayfa SADECE gateway'in herkese açık API'sini kullanır (bir kafenin kullanacağı gibi).
+  Kart numarası ekranda ve istek günlüğünde maskelenir; hiçbir yere kaydedilmez.
+-->
+<html lang="tr">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>paymentsim · playground</title>
+    <style>
+      :root {
+        --bg: #f6f7f9;
+        --card: #ffffff;
+        --text: #1d2330;
+        --muted: #6b7385;
+        --line: #e3e6ec;
+        --accent: #4f46e5;
+        --ok: #15803d;
+        --ok-bg: #dcfce7;
+        --warn: #b45309;
+        --warn-bg: #fef3c7;
+        --err: #b91c1c;
+        --err-bg: #fee2e2;
+        --info: #1d4ed8;
+        --info-bg: #dbeafe;
+        --mono: ui-monospace, 'Cascadia Code', Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        font:
+          15px/1.5 system-ui,
+          'Segoe UI',
+          sans-serif;
+        background: var(--bg);
+        color: var(--text);
+      }
+      header {
+        display: flex;
+        align-items: baseline;
+        gap: 12px;
+        padding: 18px 28px;
+        background: var(--card);
+        border-bottom: 1px solid var(--line);
+      }
+      header h1 {
+        margin: 0;
+        font-size: 18px;
+      }
+      header span {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      main {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 16px;
+        max-width: 1100px;
+        margin: 20px auto;
+        padding: 0 20px;
+      }
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 16px 18px;
+      }
+      .wide {
+        grid-column: 1 / -1;
+      }
+      h2 {
+        margin: 0 0 12px;
+        font-size: 15px;
+      }
+      .muted {
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        align-items: center;
+      }
+      input,
+      select,
+      button {
+        font: inherit;
+        padding: 7px 10px;
+        border: 1px solid var(--line);
+        border-radius: 7px;
+        background: #fff;
+        color: var(--text);
+      }
+      input:focus,
+      select:focus {
+        outline: 2px solid var(--accent);
+        outline-offset: -1px;
+      }
+      button {
+        cursor: pointer;
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #fff;
+      }
+      button.ghost {
+        background: #fff;
+        color: var(--text);
+        border-color: var(--line);
+      }
+      button:disabled {
+        opacity: 0.4;
+        cursor: not-allowed;
+      }
+      button.small {
+        padding: 3px 9px;
+        font-size: 13px;
+      }
+      code {
+        font-family: var(--mono);
+        font-size: 13px;
+      }
+      .kv {
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        margin-bottom: 6px;
+      }
+      .kv > span:first-child {
+        width: 70px;
+        color: var(--muted);
+        font-size: 13px;
+      }
+      .big {
+        font-size: 34px;
+        font-weight: 600;
+        font-variant-numeric: tabular-nums;
+      }
+      .bump {
+        color: var(--ok);
+        font-weight: 600;
+        margin-left: 8px;
+        font-size: 15px;
+      }
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 14px;
+      }
+      th,
+      td {
+        text-align: left;
+        padding: 8px 6px;
+        border-bottom: 1px solid var(--line);
+        vertical-align: middle;
+      }
+      th {
+        color: var(--muted);
+        font-weight: 500;
+        font-size: 12px;
+      }
+      td.num {
+        font-variant-numeric: tabular-nums;
+      }
+      .badge {
+        display: inline-block;
+        padding: 1px 8px;
+        border-radius: 99px;
+        font-size: 12px;
+        font-weight: 500;
+      }
+      .b-succeeded {
+        background: var(--ok-bg);
+        color: var(--ok);
+      }
+      .b-requires_payment_method {
+        background: var(--warn-bg);
+        color: var(--warn);
+      }
+      .b-processing {
+        background: var(--info-bg);
+        color: var(--info);
+      }
+      .b-canceled {
+        background: #eceef2;
+        color: var(--muted);
+      }
+      .b-err {
+        background: var(--err-bg);
+        color: var(--err);
+      }
+      .log-entry {
+        border-bottom: 1px solid var(--line);
+        padding: 6px 0;
+      }
+      .log-entry summary {
+        cursor: pointer;
+        display: flex;
+        gap: 10px;
+        align-items: center;
+        font-family: var(--mono);
+        font-size: 13px;
+      }
+      .log-entry pre {
+        background: #f3f4f7;
+        border-radius: 6px;
+        padding: 8px 10px;
+        margin: 6px 0;
+        overflow: auto;
+        font-size: 12px;
+        max-height: 260px;
+      }
+      .status-2 {
+        color: var(--ok);
+      }
+      .status-4 {
+        color: var(--warn);
+      }
+      .status-5,
+      .status-0 {
+        color: var(--err);
+      }
+      .empty {
+        color: var(--muted);
+        font-size: 13px;
+        padding: 8px 0;
+      }
+      details.inline summary {
+        cursor: pointer;
+        color: var(--muted);
+        font-size: 13px;
+        margin-top: 10px;
+      }
+      @media (max-width: 760px) {
+        main {
+          grid-template-columns: 1fr;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <h1>paymentsim · playground</h1>
+      <span>Sadece geliştirme ortamı · bütün istekler gateway'in herkese açık API'sine gider</span>
+    </header>
+
+    <main>
+      <!-- 1. Kafe -->
+      <section class="card">
+        <h2>1 · Kafe</h2>
+        <div id="merchant-empty">
+          <form id="signup-form" class="row">
+            <input id="signup-name" placeholder="Kafe adı" value="Deneme Kafe" required />
+            <input id="signup-email" type="email" placeholder="E-posta" required />
+            <button>Kayıt ol</button>
+          </form>
+          <details class="inline">
+            <summary>Elimde API key var</summary>
+            <form id="key-form" class="row" style="margin-top: 8px">
+              <input id="key-input" placeholder="sk_test_..." size="34" required />
+              <button>Kullan</button>
+            </form>
+          </details>
+        </div>
+        <div id="merchant-info" hidden>
+          <div class="kv"><span>Kafe</span><b id="m-name"></b></div>
+          <div class="kv"><span>ID</span><code id="m-id"></code></div>
+          <div class="kv">
+            <span>API key</span><code id="m-key"></code>
+            <button id="copy-key" class="ghost small" type="button">Kopyala</button>
+          </div>
+          <button id="logout" class="ghost small" type="button">Çıkış</button>
+        </div>
+      </section>
+
+      <!-- Bakiye -->
+      <section class="card">
+        <h2>Bakiye</h2>
+        <div>
+          <span id="balance" class="big">—</span><span id="balance-bump" class="bump"></span>
+        </div>
+        <div class="muted" id="balance-note">
+          Kafka üzerinden güncellenir · 2 sn'de bir yenilenir
+        </div>
+      </section>
+
+      <!-- 2. Ödeme oluştur -->
+      <section class="card wide">
+        <h2>2 · Ödeme oluştur</h2>
+        <form id="create-form" class="row">
+          <input id="amount" type="number" min="0.01" step="0.01" value="42.50" required />
+          <span class="muted">TL</span>
+          <input id="description" placeholder="Açıklama (isteğe bağlı)" size="30" />
+          <button id="create-btn">Ödeme oluştur</button>
+        </form>
+      </section>
+
+      <!-- 3. Ödemeler -->
+      <section class="card wide">
+        <h2>3 · Ödemeler</h2>
+        <div class="row" style="margin-bottom: 6px">
+          <span class="muted">Onaylarken kullanılacak kart:</span>
+          <select id="card-select"></select>
+          <span class="muted">CVC</span>
+          <input id="cvc" value="123" size="4" maxlength="3" />
+        </div>
+        <p class="muted" style="margin: 0 0 10px">
+          Menü, müşterinin uzattığı kartı seçer. Bunlar bank-simulator'daki sahte test kartları; her
+          biri bilerek farklı sonuç verir. <b>Onayla</b> → kart bankaya sorulur → onay ya da ret.
+          Reddedilen ödeme açık kalır, başka kartla tekrar onaylanabilir. Doğru CVC hepsinde
+          <code>123</code>; başka bir değer <code>incorrect_cvc</code> verir.
+        </p>
+        <table>
+          <thead>
+            <tr>
+              <th>ID</th>
+              <th>Tutar</th>
+              <th>Açıklama</th>
+              <th>Durum</th>
+              <th>Son hata</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="payments"></tbody>
+        </table>
+      </section>
+
+      <!-- İstek günlüğü -->
+      <section class="card wide">
+        <h2>İstek günlüğü</h2>
+        <div class="muted" style="margin-bottom: 6px">
+          En yeni üstte. Satıra tıkla: gönderilen ve dönen JSON. Kart numarası maskelenir.
+        </div>
+        <div id="log"><div class="empty">Henüz istek yok.</div></div>
+      </section>
+    </main>
+
+    <script type="module">
+      // ---------------------------------------------------------------------------
+      // Bankadaki test kartları (bank-simulator/prisma/seed.js). Hepsinde CVC = 123.
+      // ---------------------------------------------------------------------------
+      const TEST_CARDS = [
+        { number: '4242424242424242', expMonth: 12, expYear: 2030, label: 'her zaman onay' },
+        {
+          number: '4000000000000002',
+          expMonth: 12,
+          expYear: 2030,
+          label: 'reddedilir (card_declined)',
+        },
+        {
+          number: '4000000000009995',
+          expMonth: 12,
+          expYear: 2030,
+          label: '100 TL limit (insufficient_funds)',
+        },
+        {
+          number: '4000000000000069',
+          expMonth: 12,
+          expYear: 2024,
+          label: 'süresi dolmuş (expired_card)',
+        },
+      ];
+
+      const $ = (id) => document.getElementById(id);
+      const formatTL = (kurus) =>
+        new Intl.NumberFormat('tr-TR', { style: 'currency', currency: 'TRY' }).format(kurus / 100);
+
+      // Sayfa yenilense de kafe ve ödemeler kaybolmasın (sadece test verisi; kart bilgisi ASLA saklanmaz)
+      const state = {
+        apiKey: localStorage.getItem('ps.apiKey'),
+        merchant: JSON.parse(localStorage.getItem('ps.merchant') ?? 'null'),
+        payments: JSON.parse(localStorage.getItem('ps.payments') ?? '[]'),
+        balance: null,
+      };
+      function save() {
+        if (state.apiKey) localStorage.setItem('ps.apiKey', state.apiKey);
+        else localStorage.removeItem('ps.apiKey');
+        localStorage.setItem('ps.merchant', JSON.stringify(state.merchant));
+        localStorage.setItem('ps.payments', JSON.stringify(state.payments));
+      }
+
+      // Küçük DOM yardımcısı. Metinler textContent ile eklenir (HTML olarak yorumlanmaz).
+      function el(tag, props = {}, ...children) {
+        const node = document.createElement(tag);
+        for (const [key, value] of Object.entries(props)) {
+          if (key === 'onclick') node.addEventListener('click', value);
+          else if (key === 'className') node.className = value;
+          else if (key === 'disabled') node.disabled = value;
+          else node.setAttribute(key, value);
+        }
+        for (const child of children) {
+          if (child != null) node.append(child instanceof Node ? child : String(child));
+        }
+        return node;
+      }
+
+      // ---------------------------------------------------------------------------
+      // API çağrısı: her isteği günlüğe yazar
+      // ---------------------------------------------------------------------------
+      async function api(method, path, { body, idempotencyKey, log = true } = {}) {
+        const headers = {};
+        if (body) headers['content-type'] = 'application/json';
+        if (state.apiKey) headers.authorization = `Bearer ${state.apiKey}`;
+        if (idempotencyKey) headers['idempotency-key'] = idempotencyKey;
+
+        const started = performance.now();
+        let status = 0;
+        let data = null;
+        let replayed = false;
+        try {
+          const res = await fetch(path, {
+            method,
+            headers,
+            body: body ? JSON.stringify(body) : undefined,
+          });
+          status = res.status;
+          replayed = res.headers.get('idempotent-replayed') === 'true';
+          const text = await res.text();
+          try {
+            data = text ? JSON.parse(text) : null;
+          } catch {
+            data = text;
+          }
+        } catch (err) {
+          data = { error: { code: 'network_error', message: err.message } };
+        }
+
+        if (log) {
+          addLog({
+            method,
+            path,
+            status,
+            ms: Math.round(performance.now() - started),
+            body,
+            idempotencyKey,
+            data,
+            replayed,
+          });
+        }
+        return { status, ok: status >= 200 && status < 300, data };
+      }
+
+      // Günlükte kart numarası ve CVC görünmesin
+      function maskCard(body) {
+        if (!body?.card) return body;
+        return {
+          ...body,
+          card: { ...body.card, number: `•••• ${body.card.number.slice(-4)}`, cvc: '•••' },
+        };
+      }
+
+      function addLog(entry) {
+        const log = $('log');
+        if (log.querySelector('.empty')) log.replaceChildren();
+
+        const statusClass = `status-${String(entry.status)[0]}`;
+        const summary = el(
+          'summary',
+          {},
+          el('b', { className: statusClass }, entry.status || 'ERR'),
+          `${entry.method} ${entry.path}`,
+          el('span', { className: 'muted' }, `${entry.ms} ms`),
+          entry.replayed
+            ? el('span', { className: 'badge b-processing' }, 'Idempotent-Replayed')
+            : null,
+        );
+
+        const details = el('details', { className: 'log-entry' }, summary);
+        if (entry.idempotencyKey) {
+          details.append(
+            el('div', { className: 'muted' }, `Idempotency-Key: ${entry.idempotencyKey}`),
+          );
+        }
+        if (entry.body)
+          details.append(
+            el('div', { className: 'muted' }, 'gönderilen:'),
+            el('pre', {}, JSON.stringify(maskCard(entry.body), null, 2)),
+          );
+        details.append(
+          el('div', { className: 'muted' }, 'dönen:'),
+          el('pre', {}, JSON.stringify(entry.data, null, 2)),
+        );
+
+        // Idempotency'yi denemek için: AYNI key + AYNI gövde ile tekrar gönder
+        if (entry.idempotencyKey) {
+          details.append(
+            el(
+              'button',
+              {
+                className: 'ghost small',
+                type: 'button',
+                onclick: async () => {
+                  const result = await api(entry.method, entry.path, {
+                    body: entry.body,
+                    idempotencyKey: entry.idempotencyKey,
+                  });
+                  // Tekrar gönderimde dönen cevap, İLK isteğin cevabıdır (o anki eski hal).
+                  // Tabloya onu yazmak yerine ödemenin GÜNCEL halini ayrıca sor.
+                  if (result.ok && result.data?.id) await refreshPayment(result.data.id);
+                },
+              },
+              'Aynı Idempotency-Key ile tekrar gönder',
+            ),
+          );
+        }
+
+        log.prepend(details);
+        while (log.children.length > 40) log.lastChild.remove();
+      }
+
+      // ---------------------------------------------------------------------------
+      // Kafe
+      // ---------------------------------------------------------------------------
+      function renderMerchant() {
+        const loggedIn = Boolean(state.apiKey);
+        $('merchant-empty').hidden = loggedIn;
+        $('merchant-info').hidden = !loggedIn;
+        $('create-btn').disabled = !loggedIn;
+        if (!loggedIn) {
+          $('signup-email').value = `kafe${Date.now().toString().slice(-6)}@test.com`;
+          $('balance').textContent = '—';
+          $('balance-bump').textContent = '';
+          return;
+        }
+        $('m-name').textContent = state.merchant?.name ?? '(mevcut key)';
+        $('m-id').textContent = state.merchant?.id ?? '—';
+        $('m-key').textContent = `${state.apiKey.slice(0, 12)}…${state.apiKey.slice(-4)}`;
+      }
+
+      $('signup-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const result = await api('POST', '/v1/merchants', {
+          body: { name: $('signup-name').value, email: $('signup-email').value },
+        });
+        if (!result.ok) return;
+        state.apiKey = result.data.apiKey;
+        state.merchant = { id: result.data.id, name: result.data.name };
+        state.payments = [];
+        state.balance = null;
+        save();
+        renderMerchant();
+        renderPayments();
+        refreshBalance();
+      });
+
+      $('key-form').addEventListener('submit', (event) => {
+        event.preventDefault();
+        state.apiKey = $('key-input').value.trim();
+        state.merchant = null;
+        state.payments = [];
+        state.balance = null;
+        save();
+        renderMerchant();
+        renderPayments();
+        refreshBalance();
+      });
+
+      $('copy-key').addEventListener('click', () => navigator.clipboard.writeText(state.apiKey));
+
+      $('logout').addEventListener('click', () => {
+        state.apiKey = null;
+        state.merchant = null;
+        state.payments = [];
+        state.balance = null;
+        save();
+        renderMerchant();
+        renderPayments();
+      });
+
+      // ---------------------------------------------------------------------------
+      // Bakiye: 2 sn'de bir sor (günlüğe yazmadan). Artış olunca yanında "+X" gösterir.
+      // ---------------------------------------------------------------------------
+      async function refreshBalance() {
+        if (!state.apiKey) return;
+        const result = await api('GET', '/v1/merchants/me/balance', { log: false });
+        if (!result.ok) {
+          $('balance-note').textContent =
+            `Bakiye okunamadı: ${result.data?.error?.code ?? result.status}`;
+          return;
+        }
+        const available = result.data.available;
+        if (state.balance != null && available > state.balance) {
+          $('balance-bump').textContent = `+${formatTL(available - state.balance)}`;
+          setTimeout(() => ($('balance-bump').textContent = ''), 4000);
+        }
+        state.balance = available;
+        $('balance').textContent = formatTL(available);
+        $('balance-note').textContent = "Kafka üzerinden güncellenir · 2 sn'de bir yenilenir";
+      }
+      setInterval(refreshBalance, 2000);
+
+      // ---------------------------------------------------------------------------
+      // Ödemeler
+      // ---------------------------------------------------------------------------
+      for (const card of TEST_CARDS) {
+        const last4 = card.number.slice(-4);
+        $('card-select').append(
+          el('option', { value: card.number }, `•••• ${last4} — ${card.label}`),
+        );
+      }
+
+      function upsertPayment(paymentIntent) {
+        const index = state.payments.findIndex((p) => p.id === paymentIntent.id);
+        if (index === -1) state.payments.unshift(paymentIntent);
+        else state.payments[index] = paymentIntent;
+        save();
+        renderPayments();
+      }
+
+      $('create-form').addEventListener('submit', async (event) => {
+        event.preventDefault();
+        const amount = Math.round(Number($('amount').value) * 100); // TL → kuruş
+        const description = $('description').value.trim();
+        const result = await api('POST', '/v1/payment-intents', {
+          body: description ? { amount, description } : { amount },
+          idempotencyKey: crypto.randomUUID(),
+        });
+        if (result.ok) upsertPayment(result.data);
+      });
+
+      async function confirmPayment(id) {
+        const card = TEST_CARDS.find((c) => c.number === $('card-select').value);
+        const result = await api('POST', `/v1/payment-intents/${id}/confirm`, {
+          body: {
+            card: {
+              number: card.number,
+              expMonth: card.expMonth,
+              expYear: card.expYear,
+              cvc: $('cvc').value,
+            },
+          },
+          idempotencyKey: crypto.randomUUID(),
+        });
+        if (result.ok) upsertPayment(result.data);
+        else await refreshPayment(id); // 409 / 502 sonrası güncel durumu göster
+      }
+
+      async function cancelPayment(id) {
+        const result = await api('POST', `/v1/payment-intents/${id}/cancel`);
+        if (result.ok) upsertPayment(result.data);
+      }
+
+      async function refreshPayment(id) {
+        const result = await api('GET', `/v1/payment-intents/${id}`);
+        if (result.ok) upsertPayment(result.data);
+      }
+
+      function renderPayments() {
+        const tbody = $('payments');
+        tbody.replaceChildren();
+        if (state.payments.length === 0) {
+          tbody.append(
+            el('tr', {}, el('td', { colspan: 6, className: 'empty' }, 'Henüz ödeme yok.')),
+          );
+          return;
+        }
+        for (const p of state.payments) {
+          const open = p.status === 'requires_payment_method';
+          tbody.append(
+            el(
+              'tr',
+              {},
+              el('td', {}, el('code', {}, p.id)),
+              el('td', { className: 'num' }, formatTL(p.amount)),
+              el('td', {}, p.description ?? ''),
+              el('td', {}, el('span', { className: `badge b-${p.status}` }, p.status)),
+              el(
+                'td',
+                {},
+                p.lastPaymentError
+                  ? el('span', { className: 'badge b-err' }, p.lastPaymentError.code)
+                  : '',
+              ),
+              el(
+                'td',
+                {},
+                el(
+                  'div',
+                  { className: 'row' },
+                  el(
+                    'button',
+                    {
+                      className: 'small',
+                      type: 'button',
+                      disabled: !open,
+                      onclick: () => confirmPayment(p.id),
+                    },
+                    'Onayla',
+                  ),
+                  el(
+                    'button',
+                    {
+                      className: 'ghost small',
+                      type: 'button',
+                      disabled: !open,
+                      onclick: () => cancelPayment(p.id),
+                    },
+                    'İptal',
+                  ),
+                  el(
+                    'button',
+                    {
+                      className: 'ghost small',
+                      type: 'button',
+                      onclick: () => refreshPayment(p.id),
+                    },
+                    'Yenile',
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+      }
+
+      renderMerchant();
+      renderPayments();
+      refreshBalance();
+    </script>
+  </body>
+</html>

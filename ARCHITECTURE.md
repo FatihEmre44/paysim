@@ -225,6 +225,7 @@ paymentsim/
   - Her veritabanının **kendi kullanıcısı** var (`payment_user` vb.). Bir kullanıcı sadece kendi veritabanına bağlanabilir; bu kural Postgres seviyesinde uygulanır.
   - Bilgisayardan erişim portu **5433**, çünkü 5432 yerel bir PostgreSQL kurulumu tarafından kullanılıyor.
 - **Servisler:** bilgisayarda `pnpm dev` ile çalışır (hot reload)
+- **Test arayüzü (playground):** `http://localhost:3000/playground`. Tek HTML dosyası (`services/api-gateway/playground/index.html`), build yok. Gateway sadece geliştirmede sunar, production'da yol yoktur (404). Sayfa yalnızca gateway'in herkese açık API'sini kullanır: kafe kaydı, ödeme oluştur/onayla/iptal, bakiye (2 sn'de bir), istek günlüğü ve "aynı Idempotency-Key ile tekrar gönder". Kart numarası ekranda maskelenir, tarayıcıda saklanmaz.
 - Faz 1 sonunda, tüm sistemi tek komutla ayağa kaldıran tam bir `docker-compose` eklenecek.
 
 ---

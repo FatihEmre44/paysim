@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { createErrorHandler, createRequestLogger, notFoundHandler } from '@paymentsim/http';
 import { createServiceProxy } from './proxy.js';
@@ -13,6 +14,7 @@ import { createRateLimiter } from './rate-limit.js';
  *   GET  /v1/payment-intents/:id       EVET      kafe başına 100/dk →  payment-service
  *   POST /v1/payment-intents/:id/confirm EVET    kafe başına 100/dk →  payment-service
  *   POST /v1/payment-intents/:id/cancel  EVET    kafe başına 100/dk →  payment-service
+ *   GET  /playground                   hayır     yok               →  test arayüzü (SADECE geliştirmede)
  *
  * Burada OLMAYAN hiçbir yol dışarıya açık değildir. Örneğin account-service'in
  * /internal/... endpoint'leri bu tabloda yok → gateway'den erişilemez (404).
@@ -70,6 +72,16 @@ export function createApp({ logger, config, redis, requireApiKey }) {
   app.get('/v1/payment-intents/:id', requireApiKey, merchantLimit, paymentProxy);
   app.post('/v1/payment-intents/:id/confirm', requireApiKey, merchantLimit, paymentProxy);
   app.post('/v1/payment-intents/:id/cancel', requireApiKey, merchantLimit, paymentProxy);
+
+  // Test arayüzü (playground/index.html): http://localhost:3000/playground
+  // SADECE geliştirmede. Production'da bu yol hiç yok → 404 (dışarıya açık test sayfası olmamalı).
+  // Sayfa ile API aynı adreste olduğu için tarayıcının CORS engeli de çıkmaz.
+  if (config.NODE_ENV !== 'production') {
+    app.use(
+      '/playground',
+      express.static(fileURLToPath(new URL('../playground', import.meta.url))),
+    );
+  }
 
   app.use(notFoundHandler);
   app.use(createErrorHandler(logger));
