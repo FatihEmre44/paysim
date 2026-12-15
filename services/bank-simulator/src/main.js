@@ -12,7 +12,13 @@ const prisma = createPrismaClient(config.DATABASE_URL);
 const container = createContainer({ prisma, logger });
 const app = createApp({ logger, config, container });
 
-const server = app.listen(config.PORT, () => {
+// Express 5: port açılamazsa (örn. başka bir süreç kullanıyor → EADDRINUSE) hata FIRLATILMAZ,
+// bu callback'e verilir. Kontrol etmezsek servis "çalışıyor" yazar ama hiçbir isteği dinlemez.
+const server = app.listen(config.PORT, (err) => {
+  if (err) {
+    logger.error({ err: err.message }, `bank-simulator ${config.PORT} portunu açamadı, kapanıyor`);
+    process.exit(1);
+  }
   logger.info(`bank-simulator ${config.PORT} portunda çalışıyor`);
 });
 
