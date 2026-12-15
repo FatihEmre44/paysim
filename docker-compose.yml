@@ -1,9 +1,17 @@
-# Geliştirme altyapısı: Postgres, Redpanda (+ Console), Redis.
-# Bizim servislerimiz şimdilik burada değil; bilgisayarda `pnpm dev` ile çalışıyorlar.
+# paymentsim — iki çalışma modu:
 #
-# Başlatmak:  docker compose up -d
-# Durdurmak:  docker compose down          (veriler korunur)
-# Sıfırlamak: docker compose down -v       (veriler SİLİNİR, init script yeniden çalışır)
+# 1) GELİŞTİRME (varsayılan): sadece altyapı Docker'da (Postgres, Redpanda + Console, Redis).
+#    Servisler bilgisayarda `pnpm dev` ile çalışır → kod değişince anında yeniden başlar.
+#      docker compose up -d
+#
+# 2) HER ŞEY DOCKER'DA (profil: app): altyapı + 4 servis + migration'lar, tek komutla.
+#    Demo ve deploy provası için. Dışarıya sadece gateway açık: http://localhost:3000
+#      docker compose --profile app up -d --build
+#    (pnpm dev açıkken ÇALIŞTIRMA: ikisi de 3000 portunu ister.)
+#
+# Durdurmak:  docker compose --profile app down   (veriler korunur)
+# Sıfırlamak: docker compose down -v              (veriler SİLİNİR, init script yeniden çalışır)
+# Loglar:     docker compose logs -f payment-service
 
 name: paymentsim
 
@@ -73,6 +81,178 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+
+  # ===========================================================================
+  # BİZİM SERVİSLERİMİZ — sadece `--profile app` ile açılır
+  #
+  # Container'ın İÇİNDE "localhost" o container'ın kendisidir. Servisler birbirine
+  # SERVİS ADIYLA ulaşır: postgres:5432, redpanda:9092, redis:6379, account-service:3001 ...
+  # (Bilgisayardan erişirken kullandığımız localhost:5433 / localhost:19092 burada geçersiz.)
+  #
+  # Açılış sırası (depends_on):
+  #   postgres ─→ *-migrate (tabloları kur, kapan) ─→ servis
+  #   redpanda ─→ account-service, payment-service
+  #   bank-simulator ─→ payment-service      account + payment + redis ─→ api-gateway
+  #
+  # Her servis "migrate" container'ıyla AYNI imajı kullanır; sadece çalıştırılan komut farklıdır.
+  # ===========================================================================
+
+  # --- bank-simulator ---
+  bank-migrate:
+    profiles: [app]
+    # build YOK: imajı bank-simulator build eder, burası hazır imajı kullanır.
+    # (İkisi birden build etmeye kalkınca aynı imaj adında çakışıyorlar.)
+    # pull_policy: never → bu imajı ASLA internetten (Docker Hub) indirmeye çalışma;
+    # orada aynı adda yabancı birinin imajı olabilir.
+    image: paymentsim/bank-simulator
+    pull_policy: never
+    # 1) tabloları kur  2) test kartlarını ekle (seed tekrar çalıştırılabilir: limitleri başa döndürür)
+    command: ['sh', '-c', './node_modules/.bin/prisma migrate deploy && node prisma/seed.js']
+    environment:
+      DATABASE_URL: postgresql://bank_user:${BANK_DB_PASSWORD}@postgres:5432/bank_db
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  bank-simulator:
+    profiles: [app]
+    build: { context: ., args: { SERVICE: bank-simulator } }
+    image: paymentsim/bank-simulator
+    environment:
+      PORT: 3003
+      DATABASE_URL: postgresql://bank_user:${BANK_DB_PASSWORD}@postgres:5432/bank_db
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev_internal_token_degistir_bunu_en_az_32_karakter}
+    depends_on:
+      bank-migrate:
+        condition: service_completed_successfully # migrate BAŞARIYLA bitmeden açılma
+    healthcheck:
+      # İmajda curl yok; Node'un kendi fetch'iyle /health'e soruyoruz
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:3003/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # --- account-service ---
+  account-migrate:
+    profiles: [app]
+    image: paymentsim/account-service # imajı account-service build eder (bkz. bank-migrate)
+    pull_policy: never
+    command: ['./node_modules/.bin/prisma', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgresql://account_user:${ACCOUNT_DB_PASSWORD}@postgres:5432/account_db
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  account-service:
+    profiles: [app]
+    build: { context: ., args: { SERVICE: account-service } }
+    image: paymentsim/account-service
+    environment:
+      PORT: 3001
+      DATABASE_URL: postgresql://account_user:${ACCOUNT_DB_PASSWORD}@postgres:5432/account_db
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev_internal_token_degistir_bunu_en_az_32_karakter}
+      KAFKA_BROKERS: redpanda:9092 # Redpanda'nın İÇ kapısı (bilgisayardan: localhost:19092)
+    depends_on:
+      account-migrate:
+        condition: service_completed_successfully
+      redpanda:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:3001/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # --- payment-service ---
+  payment-migrate:
+    profiles: [app]
+    image: paymentsim/payment-service # imajı payment-service build eder (bkz. bank-migrate)
+    pull_policy: never
+    command: ['./node_modules/.bin/prisma', 'migrate', 'deploy']
+    environment:
+      DATABASE_URL: postgresql://payment_user:${PAYMENT_DB_PASSWORD}@postgres:5432/payment_db
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  payment-service:
+    profiles: [app]
+    build: { context: ., args: { SERVICE: payment-service } }
+    image: paymentsim/payment-service
+    environment:
+      PORT: 3002
+      DATABASE_URL: postgresql://payment_user:${PAYMENT_DB_PASSWORD}@postgres:5432/payment_db
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev_internal_token_degistir_bunu_en_az_32_karakter}
+      BANK_SERVICE_URL: http://bank-simulator:3003
+      KAFKA_BROKERS: redpanda:9092
+    depends_on:
+      payment-migrate:
+        condition: service_completed_successfully
+      redpanda:
+        condition: service_healthy
+      bank-simulator:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:3002/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
+
+  # --- api-gateway: DIŞARIYA AÇIK TEK KAPI ---
+  # Diğer servislerin "ports" satırı yok → bilgisayardan erişilemezler, sadece gateway üzerinden.
+  api-gateway:
+    profiles: [app]
+    build: { context: ., args: { SERVICE: api-gateway } }
+    image: paymentsim/api-gateway
+    ports:
+      - '3000:3000'
+    environment:
+      PORT: 3000
+      INTERNAL_TOKEN: ${INTERNAL_TOKEN:-dev_internal_token_degistir_bunu_en_az_32_karakter}
+      ACCOUNT_SERVICE_URL: http://account-service:3001
+      PAYMENT_SERVICE_URL: http://payment-service:3002
+      REDIS_URL: redis://redis:6379
+    depends_on:
+      account-service:
+        condition: service_healthy
+      payment-service:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://localhost:3000/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+    restart: unless-stopped
 
 volumes:
   postgres-data:

@@ -1,0 +1,19 @@
+# Docker imajına KOPYALANMAYACAKLAR (.gitignore'un Docker versiyonu)
+
+# Paketler imajın İÇİNDE, Linux için yeniden kurulur. Windows'taki node_modules oraya uymaz.
+node_modules
+**/node_modules
+
+# Prisma'nın ürettiği kod da imajın içinde yeniden üretilir
+**/generated
+
+# ŞİFRELER İMAJA GİRMEZ. Ayarlar container'a docker-compose'dan (environment) verilir.
+**/.env
+**/.env.*
+!**/.env.example
+
+# Gereksizler (imajı büyütür, build'i yavaşlatır)
+.git
+.github
+**/*.log
+**/deney

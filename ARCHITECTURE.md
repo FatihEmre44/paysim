@@ -226,7 +226,13 @@ paymentsim/
   - Bilgisayardan erişim portu **5433**, çünkü 5432 yerel bir PostgreSQL kurulumu tarafından kullanılıyor.
 - **Servisler:** bilgisayarda `pnpm dev` ile çalışır (hot reload)
 - **Test arayüzü (playground):** `http://localhost:3000/playground`. Tek HTML dosyası (`services/api-gateway/playground/index.html`), build yok. Gateway sadece geliştirmede sunar, production'da yol yoktur (404). Sayfa yalnızca gateway'in herkese açık API'sini kullanır: kafe kaydı, ödeme oluştur/onayla/iptal, bakiye (2 sn'de bir), istek günlüğü ve "aynı Idempotency-Key ile tekrar gönder". Kart numarası ekranda maskelenir, tarayıcıda saklanmaz.
-- Faz 1 sonunda, tüm sistemi tek komutla ayağa kaldıran tam bir `docker-compose` eklenecek.
+- **Her şey Docker'da (profil `app`):** `docker compose --profile app up -d --build` altyapıyı, 4 servisi ve migration'ları tek komutla açar. Varsayılan `docker compose up -d` ise bugünkü gibi sadece altyapıyı açar (geliştirmede servisler `pnpm dev` ile çalışır). İkisi aynı anda çalıştırılmaz, çünkü ikisi de 3000 portunu ister.
+  - **Tek Dockerfile** (repo kökünde), hangi servis olacağını `SERVICE` build argümanı seçer. Monorepo olduğu için build kökten yapılır: kök ayarlar + `packages/*` + sadece o servis kopyalanır, `pnpm install --filter "@paymentsim/<servis>..."` ile servis ve ortak paketleri kurulur. Taban `node:24-slim` (Kafka kütüphanesinin derlenmiş dosyası glibc istediği için Alpine değil). Container root olmayan `node` kullanıcısıyla, `NODE_ENV=production` ile çalışır (playground kapalı, loglar JSON).
+  - `.env` dosyaları imaja girmez (`.dockerignore`). Ayarlar container'a compose'daki `environment` ile verilir. Şifreler kök `.env`'den okunur.
+  - **Migration'lar:** her veritabanlı servisten önce aynı imajdan kısa ömürlü bir `*-migrate` container'ı `prisma migrate deploy` çalıştırır (bank'ta ayrıca test kartı seed'i). Servis, migrate başarıyla bitmeden açılmaz (`service_completed_successfully`). Migrate container'ları imajı build etmez ve `pull_policy: never` kullanır: imaj Docker Hub'dan asla indirilmez.
+  - Container içinde servisler birbirine **servis adıyla** ulaşır (`postgres:5432`, `redpanda:9092`, `account-service:3001`). Dışarıya sadece gateway (3000) açıktır. Diğer servislerin `ports` satırı yoktur.
+  - Açılış sırası `depends_on` + `healthcheck` ile sağlanır. İmajlarda curl olmadığı için healthcheck Node'un `fetch`'i ile `/health`'e sorar.
+- **Docker proje adı** `paymentsim`. Aynı bilgisayarda bu adı başka bir compose projesi kullanmamalı: aynı adlı projelerin container'ları birbirine karışır, `down --remove-orphans` öbür projeninkileri silebilir.
 
 ---
 
