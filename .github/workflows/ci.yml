@@ -1,0 +1,55 @@
+# CI (Continuous Integration — sürekli entegrasyon):
+# GitHub'a her push'ta ve her pull request'te, GitHub'ın kendi sunucusunda temiz bir makine açılır,
+# projeyi sıfırdan kurar, lint + format + testleri çalıştırır. Biri bir şeyi bozarsa kırmızı ❌ görünür.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Testler GERÇEK Postgres istiyor → GitHub bu iş için yanına bir Postgres konteyneri açar
+    # (bizim docker-compose'daki ile aynı imaj)
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+        ports:
+          - 5432:5432
+        # Postgres hazır olmadan testlere geçme
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    env:
+      # Testler bu adresteki veritabanı adını <servis>_test ile değiştirir (account_test, payment_test)
+      # ve onu kendisi oluşturur. CI'da tek kullanıcı (postgres) yeterli: bu makine iş bitince silinir.
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/postgres
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # pnpm sürümünü package.json'daki "packageManager" alanından okur
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: pnpm # node_modules indirmelerini işler arasında sakla → daha hızlı
+
+      # --frozen-lockfile: pnpm-lock.yaml'a birebir uy, "kendiliğinden güncelleme" yapma
+      # (postinstall → prisma generate burada çalışır)
+      - run: pnpm install --frozen-lockfile
+
+      - run: pnpm lint
+      - run: pnpm format:check
+      - run: pnpm test
