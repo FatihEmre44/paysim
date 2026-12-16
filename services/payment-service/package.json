@@ -9,6 +9,7 @@
     "start": "node --env-file-if-exists=.env src/main.js",
     "test": "node --env-file-if-exists=.env --test --test-global-setup=test/global-setup.js --test-concurrency=1 \"test/**/*.test.js\"",
     "db:migrate": "prisma migrate dev",
+    "db:deploy": "prisma migrate deploy",
     "postdb:migrate": "prisma generate",
     "db:generate": "prisma generate",
     "db:studio": "prisma studio",
