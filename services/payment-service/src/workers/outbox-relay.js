@@ -15,10 +15,16 @@
 import { ensureTopics } from '@paymentsim/kafka';
 
 const BATCH_SIZE = 100;
-const POLL_INTERVAL_MS = 1000;
-const RETRY_AFTER_ERROR_MS = 5000;
 
-export function createOutboxRelay({ kafka, outboxRepository, topics, logger }) {
+export function createOutboxRelay({
+  kafka,
+  outboxRepository,
+  topics,
+  logger,
+  // Bekleme süreleri. Servis varsayılanları kullanır; testler kısaltır (saniyelerce beklemesin diye).
+  pollIntervalMs = 1000, // kutu boşsa bir sonraki bakışa kadar
+  retryAfterErrorMs = 5000, // hata olunca (Kafka kapalı vb.) tekrar denemeden önce
+}) {
   const producer = kafka.producer();
   let connected = false;
   let running = false;
@@ -59,7 +65,7 @@ export function createOutboxRelay({ kafka, outboxRepository, topics, logger }) {
 
   // Bir tur: bağlı değilse bağlan, bir paket götür, sonraki turu planla
   async function round() {
-    let delay = POLL_INTERVAL_MS;
+    let delay = pollIntervalMs;
     try {
       if (!connected) await connect();
       const sent = await publishBatch();
@@ -67,7 +73,7 @@ export function createOutboxRelay({ kafka, outboxRepository, topics, logger }) {
       if (sent === BATCH_SIZE) delay = 0;
     } catch (err) {
       logger.error({ err: err.message }, 'outbox relay hatası, tekrar denenecek');
-      delay = RETRY_AFTER_ERROR_MS;
+      delay = retryAfterErrorMs;
     }
 
     // setInterval değil: bir tur uzun sürerse ikinci tur onun üstüne binmesin
