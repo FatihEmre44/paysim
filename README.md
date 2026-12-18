@@ -19,6 +19,7 @@ Projenin asıl konusu gerçek ödeme sistemlerinin çözmek zorunda olduğu soru
 - [Servisler](#servisler)
 - [Bir ödemenin yolculuğu](#bir-ödemenin-yolculuğu)
 - [Ödeme durumları](#ödeme-durumları)
+- [Reconciliation: takılı ödemeleri düzeltmek](#reconciliation-takılı-ödemeleri-düzeltmek)
 - [Güvenilirlik: para nasıl kaybolmuyor, nasıl iki kez çekilmiyor?](#güvenilirlik-para-nasıl-kaybolmuyor-nasıl-iki-kez-çekilmiyor)
 - [Çalıştırma](#çalıştırma)
 - [API örnekleri](#api-örnekleri)
@@ -76,7 +77,7 @@ flowchart LR
 | ------------------- | ---- | ---------------------------------------------------------------------------------------------------------------- | ------------ |
 | **api-gateway**     | 3000 | Tek giriş kapısı. API key doğrulama (Redis'te 30 sn cache), rate limit, istekleri doğru servise yönlendirme      | — (Redis)    |
 | **account-service** | 3001 | Kafeler, API key'ler (hash'lenmiş), bakiyeler. Kafka'dan `PaymentSucceeded` mektuplarını okuyup bakiyeyi artırır | `account_db` |
-| **payment-service** | 3002 | Ödeme niyetleri, denemeler (attempt), durum makinesi, idempotency, outbox + relay                                | `payment_db` |
+| **payment-service** | 3002 | Ödeme niyetleri, denemeler (attempt), durum makinesi, idempotency, outbox + relay, reconciliation                | `payment_db` |
 | **bank-simulator**  | 3003 | Kartı çıkaran bankanın taklidi: test kartları, limitler, onay / ret. Aynı `reference` ile iki kez para çekmez    | `bank_db`    |
 
 Ortak paketler (`packages/`):
@@ -149,15 +150,43 @@ stateDiagram-v2
     processing --> requires_payment_method: banka reddetti<br/>veya bankaya hiç ulaşılamadı
     note right of processing
         Bankanın cevabı kaybolursa
-        burada kalır (bank_result_unknown)
+        burada kalır (bank_result_unknown).
+        Reconciliation bankaya sorup düzeltir.
     end note
     succeeded --> [*]
     canceled --> [*]
 ```
 
 - **Ret** bir hata değil, normal bir sonuç: cevap `200`, `lastPaymentError` dolu. Kafe başka bir kartla tekrar deneyebilir.
-- **Cevap kaybolursa** (zaman aşımı, bağlantı yarıda koptu) ödeme bilerek `processing`'te bırakılır. Banka parayı çekmiş olabilir; ödemeyi geri alırsak kafe tekrar dener ve para iki kez çekilebilir. Bu ödemeleri bankaya sorup düzelten iş (reconciliation) Faz 2'de.
+- **Cevap kaybolursa** (zaman aşımı, bağlantı yarıda koptu) ödeme bilerek `processing`'te bırakılır. Banka parayı çekmiş olabilir; ödemeyi geri alırsak kafe tekrar dener ve para iki kez çekilebilir. Bu ödemeleri [reconciliation](#reconciliation-takılı-ödemeleri-düzeltmek) bankaya sorup düzeltir.
 - Durum geçişleri tek SQL komutuyla yapılıyor (`UPDATE ... WHERE status = 'requires_payment_method'`). Aynı anda gelen iki confirm'den sadece biri geçer.
+
+---
+
+## Reconciliation: takılı ödemeleri düzeltmek
+
+**Reconciliation** (mutabakat): iki tarafın kayıtlarını karşılaştırıp aynı hale getirmek. Bizim defterimizde ödeme `processing` ("bilmiyorum"), bankanın defterinde ise kesin bir sonuç var. Son sözü banka söyler, çünkü parayı hareket ettiren o.
+
+payment-service içinde, relay'in yanında ayrı bir işçi (`workers/reconciler.js`) çalışır:
+
+```mermaid
+flowchart TB
+    wake["her 20 saniyede uyan"] --> find["takılı denemeleri bul:<br/>pending VE 40 saniyeden eski"]
+    find --> ask["bankaya sor:<br/>POST /internal/authorizations/att_...<br/>{ last4, amount }"]
+    ask -->|onaylandı| ok["TEK transaction:<br/>deneme + ödeme succeeded<br/>+ outbox'a mektup"]
+    ask -->|reddedildi| no["TEK transaction:<br/>deneme failed,<br/>ödeme requires_payment_method"]
+    ask -->|cevap yok| skip["hiçbir şey yapma<br/>(sonraki turda yine bulunur)"]
+```
+
+| Tuzak                                                                    | Koruma                                                                                                                                                              |
+| ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Banka "hiç görmedim" dedi, ama asıl istek hâlâ yoldaydı ve sonra ulaştı  | Banka sorgu anında deftere **"reddedildi" (`expired_attempt_time`)** yazar. Geç kalan istek aynı reference'ı defterde bulur, para çekmeden aynı cevabı alır         |
+| Sorgu ile geç kalan istek bankaya aynı anda geldi                        | `reference` `@unique`: kaydı ilk yazan kazanır, kaybeden kazananın cevabını döner                                                                                   |
+| Reconciliation, cevabı birazdan gelecek sağlam bir ödemeye erken dokundu | Sadece **40 saniyeden eski** denemelere bakılır (banka zaman aşımı 5 sn × 2 deneme + pay)                                                                           |
+| payment-service'ten iki kopya aynı ödemeyi aynı anda düzeltti            | `UPDATE ... WHERE status = 'pending'`: sadece biri 1 satır değiştirir. Öbürü mektup yazmaz; yoksa farklı eventId'li iki mektup kafenin bakiyesini iki kez artırırdı |
+| Ödeme düzeltildi ama mektup yazılamadan çöktü                            | Deneme, ödeme ve mektup tek transaction'da. Çökerse hiçbiri yazılmaz, deneme `pending` kalır ve tekrar denenir                                                      |
+
+GET değil POST: banka kaydı bulamazsa deftere yazıyor. `last4` ve `amount` URL'de değil gövdede, çünkü URL'ler loglara yazılıyor.
 
 ---
 
@@ -196,6 +225,7 @@ flowchart LR
 | Kafe aynı isteği iki kez gönderdi                | **Idempotency-Key:** saklanan cevap birebir döner, iş tekrar yapılmaz                          |
 | Aynı ödemeye aynı anda iki confirm               | Tek SQL komutuyla durum geçişi, sadece biri bankaya gider                                      |
 | Bankanın cevabı yolda kayboldu                   | Bankaya **aynı reference** ile tekrar sorulur; banka aynı reference'ı iki kez çekmez           |
+| Cevap iki kez kayboldu, ödeme `processing`'te    | **Reconciliation** 40 sn sonra bankaya sorar ve ödemeyi düzeltir                               |
 | Kart numarası sızıntısı                          | Veritabanına sadece **son 4 hane + marka** yazılır, CVC asla. Logger bu alanları gizler        |
 
 Kural kısaca: **"Tekrar mı, kayıp mı? Her zaman tekrar."** Tekrarı inbox ayıklayabilir, kaybolan mektubu kimse fark etmez.
@@ -304,16 +334,18 @@ pnpm test
 ```
 
 - **Entegrasyon testleri, gerçek Postgres ile.** Transaction geri alma ve "bu kayıt zaten var" hatası Postgres'in kendi davranışı, sahte bir veritabanıyla test edilemez.
-- Her servis kendi **ayrı test veritabanını** kullanır (`account_test`, `payment_test`). Geliştirme verine dokunulmaz; test veritabanı yoksa kendiliğinden oluşturulur.
+- Her servis kendi **ayrı test veritabanını** kullanır (`account_test`, `payment_test`, `bank_test`). Geliştirme verine dokunulmaz; test veritabanı yoksa kendiliğinden oluşturulur.
 - Banka ve Kafka testlerde **sahte**. Böylece "cevap yolda kayboldu" ya da "Kafka gönderirken çöktü" gibi durumlar istenen an oluşturulabiliyor.
 - Her test, bilerek bozulan kodla denendi: korunan kural kaldırılınca ilgili test kırmızı oluyor.
 - Her push'ta GitHub Actions lint, format ve testleri çalıştırır.
 
-| Test dosyası                                   | Neyi koruyor                                                                                     |
-| ---------------------------------------------- | ------------------------------------------------------------------------------------------------ |
-| `account-service/test/balance.service.test.js` | Inbox: aynı mektup (aynı anda bile) bakiyeyi bir kez artırır; kafe yoksa inbox kaydı geri alınır |
-| `payment-service/test/confirm.test.js`         | Idempotency, eşzamanlı confirm, ret, banka kapalı, cevap kaybolursa aynı reference / processing  |
-| `payment-service/test/outbox-relay.test.js`    | Kafka kapalıyken bekleme, gönderme sırasında çökme, en az bir kez teslimat                       |
+| Test dosyası                                   | Neyi koruyor                                                                                                           |
+| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `account-service/test/balance.service.test.js` | Inbox: aynı mektup (aynı anda bile) bakiyeyi bir kez artırır; kafe yoksa inbox kaydı geri alınır                       |
+| `payment-service/test/confirm.test.js`         | Idempotency, eşzamanlı confirm, ret, banka kapalı, cevap kaybolursa aynı reference / processing                        |
+| `payment-service/test/outbox-relay.test.js`    | Kafka kapalıyken bekleme, gönderme sırasında çökme, en az bir kez teslimat                                             |
+| `payment-service/test/reconciler.test.js`      | Takılı ödeme onay/ret ile düzelir, yeni denemeye dokunulmaz, banka kapalıyken bekler, iki kopya aynı anda → tek mektup |
+| `bank-simulator/test/resolve.test.js`          | "Ne oldu?" sorgusu: görülmemiş reference kapanır, geç kalan çekim para çekemez, yarışta tek kazanan                    |
 
 ---
 
@@ -352,12 +384,12 @@ paysim/
 
 ## Yol haritası
 
-| Faz   | Kapsam                                                                                                      | Durum |
-| ----- | ----------------------------------------------------------------------------------------------------------- | ----- |
-| **1** | Gateway, ödeme oluştur / onayla / iptal, bakiye, Kafka + outbox + inbox, idempotency, Redis                 | ✅    |
-| **2** | Reconciliation (takılı `processing` ödemeleri), authorize / capture / void / refund, saga, settlement (T+1) | ⏳    |
-| **3** | Ledger (çift taraflı muhasebe), taksit, abonelik                                                            |       |
-| **4** | Observability (OpenTelemetry, Grafana)                                                                      |       |
+| Faz   | Kapsam                                                                                                          | Durum |
+| ----- | --------------------------------------------------------------------------------------------------------------- | ----- |
+| **1** | Gateway, ödeme oluştur / onayla / iptal, bakiye, Kafka + outbox + inbox, idempotency, Redis                     | ✅    |
+| **2** | ✅ Reconciliation (takılı `processing` ödemeleri) · authorize / capture / void / refund, saga, settlement (T+1) | ⏳    |
+| **3** | Ledger (çift taraflı muhasebe), taksit, abonelik                                                                |       |
+| **4** | Observability (OpenTelemetry, Grafana)                                                                          |       |
 
 ---
 

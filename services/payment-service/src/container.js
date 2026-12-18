@@ -7,6 +7,7 @@ import { createOutboxRepository } from './repositories/outbox.repository.js';
 import { createPaymentIntentRepository } from './repositories/payment-intent.repository.js';
 import { createPaymentIntentService } from './services/payment-intent.service.js';
 import { createOutboxRelay } from './workers/outbox-relay.js';
+import { createReconciler } from './workers/reconciler.js';
 
 /**
  * Parçaları birbirine bağladığımız tek yer.
@@ -41,5 +42,14 @@ export function createContainer({ prisma, logger, config }) {
     logger: logger.child({ component: 'outbox-relay' }),
   });
 
-  return { paymentIntentController, outboxRelay };
+  // Mutabakat: takılı ödemeleri bankaya sorup düzeltir (main.js başlatır/durdurur)
+  const reconciler = createReconciler({
+    paymentIntentRepository,
+    outboxRepository,
+    transaction: (fn) => prisma.$transaction(fn),
+    bankClient,
+    logger: logger.child({ component: 'reconciler' }),
+  });
+
+  return { paymentIntentController, outboxRelay, reconciler };
 }

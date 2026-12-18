@@ -24,13 +24,17 @@ const server = app.listen(config.PORT, (err) => {
 
 // Postacıyı başlat. Kafka kapalıysa beklemiyoruz: API açılır, postacı arka planda tekrar dener.
 container.outboxRelay.start();
+// Mutabakatçıyı başlat. Banka kapalıysa o da beklemez, sonraki turda tekrar dener.
+container.reconciler.start();
 
 // Graceful shutdown — account-service'teki ile aynı mantık
 function shutdown(signal) {
   logger.info(`${signal} alındı, kapanıyor...`);
 
   server.close(async () => {
-    // Sıra önemli: önce postacı (veritabanını kullanıyor), sonra veritabanı
+    // Sıra önemli: önce işçiler (veritabanını kullanıyorlar), sonra veritabanı.
+    // Mutabakatçı önce: düzelttiği ödemenin mektubunu postacı hâlâ götürebilsin.
+    await container.reconciler.stop();
     await container.outboxRelay.stop();
     await prisma.$disconnect();
     logger.info('kapandı');

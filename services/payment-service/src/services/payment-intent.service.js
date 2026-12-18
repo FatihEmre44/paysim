@@ -1,8 +1,8 @@
-import { createPaymentSucceeded, Topics } from '@paymentsim/events';
 import { AppError } from '@paymentsim/http';
 import { BankResultUnknownError, BankUnavailableError } from '../clients/bank-client.js';
 import { isKeyConflict } from '../lib/idempotency.js';
 import { newId } from '../lib/ids.js';
+import { addPaymentSucceededEvent } from '../lib/payment-events.js';
 
 // Ret kodlarının kafeye gösterilecek açıklamaları
 const DECLINE_MESSAGES = {
@@ -12,6 +12,8 @@ const DECLINE_MESSAGES = {
   incorrect_cvc: 'CVC hatalı',
   incorrect_number: 'Kart numarası hatalı',
   bank_unavailable: 'Bankaya ulaşılamadı',
+  // Reconciliation: istek bankaya hiç ulaşmamış, para çekilmedi
+  expired_attempt_time: 'Ödeme bankaya ulaşmadı, tekrar deneyin',
 };
 
 /**
@@ -186,19 +188,8 @@ export function createPaymentIntentService({
         );
 
         if (bankResult.approved) {
-          // account-service'e "ödeme başarılı" mektubu. Sadece sözleşmedeki 4 alan
-          // (packages/events) — description gibi kafeye özel bilgiler başka servise gitmez.
-          const event = createPaymentSucceeded({
-            paymentIntentId: updated.id,
-            merchantId: updated.merchantId,
-            amount: Number(updated.amount), // BigInt JSON'a yazılamaz
-            currency: updated.currency,
-          });
-
-          await outboxRepository.add(
-            { topic: Topics.PAYMENT_EVENTS, key: updated.id, event },
-            tx, // Ödeme ve mektup AYNI transaction'da yazılmalı
-          );
+          // account-service'e "ödeme başarılı" mektubu — ödemeyle AYNI transaction'da
+          await addPaymentSucceededEvent(outboxRepository, updated, tx);
         }
 
         return updated;

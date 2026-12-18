@@ -73,6 +73,54 @@ export function createPaymentIntentRepository(prisma) {
     },
 
     /**
+     * RECONCILIATION: takılı denemeler — hâlâ "pending" VE `olderThan`'dan önce oluşturulmuş.
+     * Yeni denemelere dokunmuyoruz: onların bankadan cevabı belki birazdan gelecek.
+     * Ödemenin tutarı da lazım (bankaya soru sorarken gönderiyoruz) → include.
+     */
+    async findStuckAttempts({ olderThan, limit }) {
+      return prisma.paymentAttempt.findMany({
+        where: { status: 'pending', createdAt: { lt: olderThan } },
+        include: { paymentIntent: true },
+        orderBy: { createdAt: 'asc' },
+        take: limit,
+      });
+    },
+
+    /**
+     * RECONCILIATION: bankanın cevabını yazar — ama SADECE deneme hâlâ "pending" ise.
+     *
+     *   UPDATE payment_attempts SET status = ... WHERE id = ? AND status = 'pending'
+     *
+     * Bakma ve güncelleme TEK komutta. Aynı denemeyi aynı anda iki reconciliation düzeltmeye
+     * çalışırsa (payment-service'ten 2 kopya çalışıyorsa) sadece biri 1 satır değiştirir;
+     * diğeri 0 görür → null döner → mektup YAZMAZ (yoksa kafenin bakiyesi iki kez artardı).
+     *
+     * Kazanırsa güncellenmiş ödemeyi döner. HER ZAMAN bir transaction'ın içinden (tx) çağrılır.
+     */
+    async finishPendingAttempt(
+      { paymentIntentId, attemptId, approved, declineCode, bankAuthorizationId },
+      db,
+    ) {
+      const { count } = await db.paymentAttempt.updateMany({
+        where: { id: attemptId, status: 'pending' },
+        data: {
+          status: approved ? 'succeeded' : 'failed',
+          declineCode: approved ? null : declineCode,
+          bankAuthorizationId: bankAuthorizationId ?? null,
+        },
+      });
+      if (count === 0) return null; // başkası bizden önce düzeltmiş
+
+      return db.paymentIntent.update({
+        where: { id: paymentIntentId },
+        data: {
+          status: approved ? 'succeeded' : 'requires_payment_method',
+          lastPaymentErrorCode: approved ? null : declineCode,
+        },
+      });
+    },
+
+    /**
      * Ödemeyi iptal eder — ama SADECE hâlâ "requires_payment_method" durumundaysa.
      * Tek komutla (startAttempt gibi): aynı anda gelen bir confirm ödemeyi "processing"e
      * geçirdiyse bu UPDATE 0 satır görür, bankaya giden ödeme iptal EDİLEMEZ.
