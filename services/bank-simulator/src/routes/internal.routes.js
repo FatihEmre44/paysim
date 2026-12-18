@@ -11,6 +11,8 @@ export function createInternalRouter({ internalToken, authorizationController })
   router.use(requireInternalToken(internalToken));
 
   router.post('/authorize', authorizationController.authorize);
+  // Reconciliation: "bu reference'a ne oldu?" (bulunamazsa reddedildi olarak kapatır)
+  router.post('/authorizations/:reference', authorizationController.resolve);
 
   return router;
 }
