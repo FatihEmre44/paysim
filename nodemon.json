@@ -1,0 +1,5 @@
+{
+  "watch": ["src", "generated", "../../packages"],
+  "ext": "js,mjs,json",
+  "exec": "node --env-file-if-exists=.env src/main.js"
+}

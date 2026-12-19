@@ -5,7 +5,7 @@
   "description": "PaymentIntent'ler, denemeler (attempt) ve ödeme durum makinesi",
   "type": "module",
   "scripts": {
-    "dev": "node --watch --env-file-if-exists=.env src/main.js",
+    "dev": "nodemon --config ../../nodemon.json",
     "start": "node --env-file-if-exists=.env src/main.js",
     "test": "node --env-file-if-exists=.env --test --test-global-setup=test/global-setup.js --test-concurrency=1 \"test/**/*.test.js\"",
     "db:migrate": "prisma migrate dev",
