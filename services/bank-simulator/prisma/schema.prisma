@@ -60,10 +60,49 @@ model Authorization {
   approved    Boolean
   declineCode String? @map("decline_code") // onaylandıysa boş
 
+  // Paranın durumu — sadece ONAYLANAN çekimlerde dolu (reddedilende null):
+  //   held     → bloke edildi, henüz çekilmedi (otel girişi)
+  //   captured → gerçekten çekildi (otel çıkışı)
+  //   released → bloke kaldırıldı, para hiç çekilmedi (void)
+  holdStatus HoldStatus? @map("hold_status")
+
+  // Bu çekimden şimdiye kadar iade edilen toplam (kuruş). Asla amount'u geçemez.
+  amountRefunded BigInt @default(0) @map("amount_refunded")
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  card Card? @relation(fields: [cardId], references: [id])
+  card    Card?    @relation(fields: [cardId], references: [id])
+  refunds Refund[]
 
   @@index([cardId])
   @@map("authorizations")
+}
+
+enum HoldStatus {
+  held
+  captured
+  released
+
+  @@map("hold_status")
+}
+
+// Bankaya gelen HER iade isteğinin kaydı — yapılsa da reddedilse de.
+model Refund {
+  id String @id // "bref_..." (bankanın kendi iade numarası)
+
+  // payment-service'teki iade ID'si ("ref_..."). Aynı reference ikinci kez gelirse
+  // iade TEKRAR yapılmaz, ilk cevap verilir (authorize'daki kalıbın aynısı).
+  reference String @unique
+
+  authorizationId String  @map("authorization_id")
+  amount          BigInt // kuruş
+  approved        Boolean
+  declineCode     String? @map("decline_code") // yapıldıysa boş
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  authorization Authorization @relation(fields: [authorizationId], references: [id])
+
+  @@index([authorizationId])
+  @@map("refunds")
 }

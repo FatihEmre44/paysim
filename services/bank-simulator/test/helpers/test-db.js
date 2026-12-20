@@ -31,7 +31,7 @@ export async function resetDatabase(prisma) {
     throw new Error(`resetDatabase sadece ${TEST_DB_NAME} üzerinde çalışır, bağlı olunan: ${db}`);
   }
 
-  await prisma.$executeRaw`TRUNCATE cards, authorizations CASCADE`;
+  await prisma.$executeRaw`TRUNCATE cards, authorizations, refunds CASCADE`;
 }
 
 // Test kartı oluşturur. Varsayılan: 4242..., 12/2030, CVC 123, limit 100 TL (10000 kuruş)

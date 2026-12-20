@@ -34,7 +34,10 @@ export function createAuthorizationService({ cardRepository, authorizationReposi
         if (declineCode) {
           saved = await authorizationRepository.saveDeclined(authorization, declineCode);
         } else {
-          saved = await authorizationRepository.approveIfFunds(authorization, card);
+          // capture: true → para hemen çekilir; false → sadece bloke edilir, sonra capture/void gelir
+          // (belirtilmezse eski davranış: hemen çekilir)
+          const holdStatus = input.capture === false ? 'held' : 'captured';
+          saved = await authorizationRepository.approveIfFunds(authorization, card, holdStatus);
           if (!saved) {
             saved = await authorizationRepository.saveDeclined(authorization, 'insufficient_funds');
           }
@@ -112,7 +115,152 @@ export function createAuthorizationService({ cardRepository, authorizationReposi
 
       return toResponse(saved);
     },
+
+    /**
+     * CAPTURE: bloke edilen parayı gerçekten çek.
+     *
+     *   held     → captured, 200
+     *   captured → 200 (zaten çekilmiş; tekrar gelen istek aynı cevabı alır)
+     *   released → 409 (bloke kaldırılmış, çekilecek para yok)
+     */
+    async capture(reference) {
+      const authorization = await findApproved(reference);
+
+      const changed = await authorizationRepository.capture(authorization.id);
+      if (changed) logger.info({ authorizationId: authorization.id }, 'bloke çekime çevrildi');
+
+      // Koşullu UPDATE 0 satır değiştirdiyse ya zaten captured'dı ya da bizden önce void
+      // gelmişti. Hangisi olduğunu görmek için SON hâli oku.
+      const current = await authorizationRepository.findByReference(reference);
+      if (current.holdStatus !== 'captured') {
+        throw new AppError(409, 'authorization_released', 'Bloke kaldırılmış, para çekilemez');
+      }
+      return toHoldResponse(current);
+    },
+
+    /**
+     * VOID: blokeyi kaldır, kart limitini geri aç. Para hiç çekilmez.
+     *
+     *   held     → released, 200
+     *   released → 200 (zaten kaldırılmış)
+     *   captured → 409 (para çekilmiş; geri vermek için refund gerekir)
+     */
+    async void(reference) {
+      const authorization = await findApproved(reference);
+
+      const changed = await authorizationRepository.release(authorization);
+      if (changed) logger.info({ authorizationId: authorization.id }, 'bloke kaldırıldı');
+
+      const current = await authorizationRepository.findByReference(reference);
+      if (current.holdStatus !== 'released') {
+        throw new AppError(409, 'authorization_captured', 'Para çekilmiş, iptal için iade yapın');
+      }
+      return toHoldResponse(current);
+    },
+
+    /**
+     * REFUND: çekilmiş paranın (bir kısmını) karta geri ver.
+     *
+     * input: { authorizationReference, refundId, amount }
+     *   refundId = payment-service'teki iade ID'si ("ref_..."). Aynısı tekrar gelirse
+     *   iade TEKRAR yapılmaz, ilk cevap verilir.
+     *
+     * Kesin ret (200, approved: false) — tekrar denemek işe yaramaz:
+     *   not_captured            → para hiç çekilmemiş (bloke / serbest)
+     *   amount_exceeds_captured → iadelerin toplamı çekilen tutarı aşıyor
+     */
+    async refund(input) {
+      const authorization = await authorizationRepository.findByReference(
+        input.authorizationReference,
+      );
+      if (!authorization) throw authorizationNotFound();
+
+      const previous = await authorizationRepository.findRefundByReference(input.refundId);
+      if (previous) return replayRefund(previous, authorization, input);
+
+      const refund = {
+        id: newId('bref'),
+        reference: input.refundId,
+        authorizationId: authorization.id,
+        amount: BigInt(input.amount),
+      };
+
+      let saved;
+      try {
+        saved = await authorizationRepository.refundIfCaptured(refund, authorization);
+        if (!saved) {
+          // Koşul tutmadı. Nedenini SON hâle bakarak söyle.
+          const current = await authorizationRepository.findByReference(
+            input.authorizationReference,
+          );
+          const declineCode =
+            current.holdStatus === 'captured' ? 'amount_exceeds_captured' : 'not_captured';
+          saved = await authorizationRepository.saveDeclinedRefund(refund, declineCode);
+        }
+      } catch (err) {
+        // Aynı refundId ile iki istek aynı anda geldi: ilk yazan kazanır, ikincisinin
+        // transaction'ı (iade toplamı ve limit artışı dahil) geri alınır.
+        if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002') {
+          const winner = await authorizationRepository.findRefundByReference(input.refundId);
+          return replayRefund(winner, authorization, input);
+        }
+        throw err;
+      }
+
+      logger.info(
+        {
+          refundId: saved.id,
+          authorizationId: authorization.id,
+          amount: input.amount,
+          approved: saved.approved,
+          declineCode: saved.declineCode,
+        },
+        saved.approved ? 'iade yapıldı' : 'iade reddedildi',
+      );
+
+      return toRefundResponse(saved);
+    },
   };
+
+  /** Capture/void sadece ONAYLANMIŞ bir çekim için anlamlı. */
+  async function findApproved(reference) {
+    const authorization = await authorizationRepository.findByReference(reference);
+    if (!authorization) throw authorizationNotFound();
+    if (!authorization.approved) {
+      throw new AppError(409, 'authorization_declined', 'Bu çekim reddedilmişti, bloke yok');
+    }
+    return authorization;
+  }
+}
+
+function authorizationNotFound() {
+  return new AppError(404, 'authorization_not_found', 'Bu reference ile bir çekim yok');
+}
+
+/** Aynı refundId tekrar geldi → ilk cevap. Ama farklı tutar/çekimle geldiyse çağıranın hatası. */
+function replayRefund(previous, authorization, { amount }) {
+  const sameRequest =
+    previous.amount === BigInt(amount) && previous.authorizationId === authorization.id;
+
+  if (!sameRequest) {
+    throw new AppError(
+      409,
+      'refund_conflict',
+      'Bu refundId daha önce farklı bir istekle kullanılmış',
+    );
+  }
+
+  return toRefundResponse(previous);
+}
+
+function toHoldResponse(authorization) {
+  return { authorizationId: authorization.id, status: authorization.holdStatus };
+}
+
+function toRefundResponse(refund) {
+  const response = { bankRefundId: refund.id, approved: refund.approved };
+  if (!refund.approved) response.declineCode = refund.declineCode;
+  return response;
 }
 
 // İstek bankaya hiç ulaşmadı / reconciliation ondan önce davrandı → reference kapatıldı
