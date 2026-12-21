@@ -12,6 +12,7 @@
  *     2. her biri için bankaya sor: "bu reference'a ne oldu?"
  *     3. cevaba göre, TEK transaction'da:
  *          onaylandı  → deneme + ödeme "succeeded" + outbox'a "ödeme başarılı" mektubu
+ *                       (manual ödemede "requires_capture", mektup capture'da yazılır)
  *          reddedildi → deneme "failed", ödeme "requires_payment_method" (kafe tekrar deneyebilir)
  *          cevap yok  → hiçbir şey yapma; deneme "pending" kaldığı için sonraki turda yine bulunur
  *
@@ -21,6 +22,7 @@
  * Relay'den AYRI bir parça: banka çökerse mektuplar yine gider, Kafka çökerse ödemeler yine düzelir.
  */
 import { addPaymentSucceededEvent } from '../lib/payment-events.js';
+import { createPeriodicTask } from '../lib/periodic-task.js';
 
 const BATCH_SIZE = 50;
 
@@ -33,10 +35,6 @@ export function createReconciler({
   intervalMs = 20_000, // ne sıklıkla uyanır
   stuckAfterMs = 40_000, // bir deneme kaç ms sonra "takılı" sayılır (banka: 5 sn × 2 deneme + pay)
 }) {
-  let running = false;
-  let timer = null;
-  let currentRound = null;
-
   // Bankanın cevabını yazar. Başkası bizden önce düzelttiyse hiçbir şey yazmaz.
   async function settle(attempt, result) {
     return transaction(async (tx) => {
@@ -47,12 +45,14 @@ export function createReconciler({
           approved: result.approved,
           declineCode: result.declineCode,
           bankAuthorizationId: result.authorizationId,
+          captureMethod: attempt.paymentIntent.captureMethod,
         },
         tx,
       );
       if (!updated) return null;
 
-      if (result.approved) {
+      // manual ödemede onay = sadece bloke (requires_capture) → bakiye capture'da artacak
+      if (updated.status === 'succeeded') {
         await addPaymentSucceededEvent(outboxRepository, updated, tx);
       }
       return updated;
@@ -100,41 +100,14 @@ export function createReconciler({
           declineCode: result.declineCode,
         },
         result.approved
-          ? 'reconciliation: ödeme bankada onaylanmış → succeeded'
+          ? `reconciliation: ödeme bankada onaylanmış → ${updated.status}`
           : 'reconciliation: ödeme bankada reddedilmiş → tekrar denenebilir',
       );
     }
     return settled;
   }
 
-  async function round() {
-    try {
-      await reconcileOnce();
-    } catch (err) {
-      // Veritabanı kapalı vb. Hiçbir şey kaybolmadı, sonraki turda tekrar.
-      logger.error({ err: err.message }, 'reconciliation hatası, tekrar denenecek');
-    }
-    // setInterval değil: bir tur uzun sürerse sonraki onun üstüne binmesin (relay'deki gibi)
-    if (running) timer = setTimeout(startRound, intervalMs);
-  }
+  const task = createPeriodicTask({ run: reconcileOnce, intervalMs, logger });
 
-  function startRound() {
-    currentRound = round();
-  }
-
-  return {
-    reconcileOnce,
-
-    start() {
-      running = true;
-      startRound();
-    },
-
-    // Graceful shutdown: yeni tur başlatma, çalışan turun bitmesini bekle
-    async stop() {
-      running = false;
-      clearTimeout(timer);
-      await currentRound;
-    },
-  };
+  return { reconcileOnce, start: task.start, stop: task.stop };
 }

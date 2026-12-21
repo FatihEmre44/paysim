@@ -14,19 +14,42 @@ datasource db {
 
 // Ödemenin hangi aşamada olduğu (durum makinesi — ARCHITECTURE.md 4.2)
 //
-//   requires_payment_method ──confirm──► processing ──► succeeded
-//            ▲   │                           │
-//            │   └──cancel──► canceled       │
+//   requires_payment_method ──confirm──► processing ──(automatic)──► succeeded
+//            ▲   │                           │                          ▲
+//            │   └──cancel──► canceled       │ (manual)                 │ capture
+//            │                    ▲          ▼                          │
+//            │                    └─cancel── requires_capture ──────────┘
+//            │                    (void, ya da 5 günde capture gelmezse otomatik)
 //            └────── banka reddetti ─────────┘
 //
 // Değerler Stripe'taki gibi küçük harf; API cevabında da aynen görünür.
 enum PaymentIntentStatus {
   requires_payment_method
   processing
+  requires_capture // para bankada bloke, kafenin capture (çek) ya da cancel (bırak) demesi bekleniyor
   succeeded
   canceled
 
   @@map("payment_intent_status")
+}
+
+// Banka onayı gelince ne olsun?
+//   automatic → para hemen çekilir (succeeded). Varsayılan, eski davranış.
+//   manual    → para sadece bloke edilir (requires_capture); kafe sonra capture ya da cancel der.
+enum CaptureMethod {
+  automatic
+  manual
+
+  @@map("capture_method")
+}
+
+// Bizim veritabanımızda karar verildi ama bankaya henüz İLETİLMEDİ (banka kapalıydı vs.).
+// bank-sync işçisi bunları bulup bankaya tekrar yollar. İletilince null olur.
+enum BankAction {
+  capture
+  void
+
+  @@map("bank_action")
 }
 
 // "X TL'lik bir ödeme olacak" — ödeme niyeti
@@ -49,6 +72,15 @@ model PaymentIntent {
   // Son denemenin ret kodu ("insufficient_funds" vb.). Başarılı olunca temizlenir.
   lastPaymentErrorCode String? @map("last_payment_error_code")
 
+  captureMethod CaptureMethod @default(automatic) @map("capture_method")
+
+  // requires_capture'a geçince dolar: bu ana kadar capture gelmezse ödeme otomatik iptal edilir
+  // (bloke kalkar, müşterinin parası serbest kalır). Süre: 5 gün.
+  captureBefore DateTime? @map("capture_before") @db.Timestamptz(3)
+
+  // Bankaya iletilmeyi bekleyen iş (capture / void). null = bekleyen bir şey yok.
+  pendingBankAction BankAction? @map("pending_bank_action")
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
@@ -56,6 +88,10 @@ model PaymentIntent {
 
   // Kafe kendi ödemelerini sorgulayacak → merchant_id'ye göre hızlı arama
   @@index([merchantId])
+  // Süresi dolan blokeleri bulmak için (capture-expirer)
+  @@index([status, captureBefore])
+  // Bankaya iletilmeyi bekleyenleri bulmak için (bank-sync)
+  @@index([pendingBankAction])
   @@map("payment_intents")
 }
 

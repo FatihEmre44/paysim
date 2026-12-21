@@ -26,6 +26,9 @@ const server = app.listen(config.PORT, (err) => {
 container.outboxRelay.start();
 // Mutabakatçıyı başlat. Banka kapalıysa o da beklemez, sonraki turda tekrar dener.
 container.reconciler.start();
+// Süresi dolan blokeleri iptal eden ve capture/void'leri bankaya ileten işçiler
+container.captureExpirer.start();
+container.bankSync.start();
 
 // Graceful shutdown — account-service'teki ile aynı mantık
 function shutdown(signal) {
@@ -34,7 +37,10 @@ function shutdown(signal) {
   server.close(async () => {
     // Sıra önemli: önce işçiler (veritabanını kullanıyorlar), sonra veritabanı.
     // Mutabakatçı önce: düzelttiği ödemenin mektubunu postacı hâlâ götürebilsin.
+    // Yarım kalan banka işi kaybolmaz: işaret veritabanında, bir sonraki açılışta gönderilir.
     await container.reconciler.stop();
+    await container.captureExpirer.stop();
+    await container.bankSync.stop();
     await container.outboxRelay.stop();
     await prisma.$disconnect();
     logger.info('kapandı');

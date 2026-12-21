@@ -9,6 +9,10 @@ const createSchema = z.object({
     .positive("amount 0'dan büyük olmalı")
     .max(100_000_000, 'amount en fazla 1.000.000,00 TL (100000000) olabilir'),
   description: z.string().trim().min(1, 'description boş olamaz').max(500).optional(),
+  // automatic (varsayılan): onayda para hemen çekilir. manual: sadece bloke, sonra capture/cancel.
+  captureMethod: z
+    .enum(['automatic', 'manual'], { error: "captureMethod 'automatic' veya 'manual' olmalı" })
+    .optional(),
 });
 
 const confirmSchema = z.object({
@@ -84,7 +88,19 @@ export function createPaymentIntentController({ paymentIntentService }) {
       res.status(result.status).json(result.body);
     },
 
-    // Gövde yok, Idempotency-Key yok: sadece URL'deki id
+    /**
+     * POST /payment-intents/:id/capture   (gövde yok, Idempotency-Key yok)
+     *   → 200 status "succeeded"               (bloke çekildi; tekrar gelirse yine 200)
+     *   → 404 payment_intent_not_found
+     *   → 409 payment_intent_unexpected_state  (requires_capture değil: iptal edilmiş, automatic...)
+     */
+    async capture(req, res) {
+      const paymentIntent = await paymentIntentService.capture(req.merchantId, req.params.id);
+
+      res.json(paymentIntent);
+    },
+
+    // Gövde yok, Idempotency-Key yok: sadece URL'deki id. requires_capture'da bloke kaldırılır (void).
     async cancel(req, res) {
       const paymentIntent = await paymentIntentService.cancel(req.merchantId, req.params.id);
 

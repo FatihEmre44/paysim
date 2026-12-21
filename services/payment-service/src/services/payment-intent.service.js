@@ -24,6 +24,7 @@ export function createPaymentIntentService({
   outboxRepository,
   transaction, // (fn) => prisma.$transaction(fn) — service prisma'yı doğrudan görmesin diye
   bankClient,
+  bankSync, // capture/void kararlarını bankaya iletir (workers/bank-sync.js)
   idempotency,
   logger,
 }) {
@@ -43,6 +44,7 @@ export function createPaymentIntentService({
               merchantId, // URL'den/body'den DEĞİL, gateway'in doğruladığı kimlikten
               amount: BigInt(input.amount),
               description: input.description ?? null,
+              captureMethod: input.captureMethod ?? 'automatic',
               // status yazmıyoruz → şemadaki varsayılan: requires_payment_method
             },
             tx, // idempotency kaydıyla AYNI transaction'da
@@ -124,6 +126,8 @@ export function createPaymentIntentService({
           reference: attempt.id,
           card,
           amount: Number(paymentIntent.amount),
+          // manual → banka sadece bloke etsin, para kafe capture deyince çekilecek
+          capture: paymentIntent.captureMethod === 'automatic',
         });
       } catch (err) {
         if (err instanceof BankResultUnknownError) {
@@ -152,6 +156,7 @@ export function createPaymentIntentService({
               attemptId: attempt.id,
               approved: false,
               declineCode: 'bank_unavailable',
+              captureMethod: paymentIntent.captureMethod,
             },
             tx,
           ),
@@ -183,11 +188,13 @@ export function createPaymentIntentService({
             approved: bankResult.approved,
             declineCode: bankResult.declineCode,
             bankAuthorizationId: bankResult.authorizationId,
+            captureMethod: paymentIntent.captureMethod,
           },
           tx,
         );
 
-        if (bankResult.approved) {
+        // manual ödemede onay = sadece bloke (requires_capture) → mektup capture'da yazılır
+        if (updated.status === 'succeeded') {
           // account-service'e "ödeme başarılı" mektubu — ödemeyle AYNI transaction'da
           await addPaymentSucceededEvent(outboxRepository, updated, tx);
         }
@@ -216,16 +223,65 @@ export function createPaymentIntentService({
     },
 
     /**
+     * CAPTURE: bloke edilen parayı çek. Idempotency-Key gerekmez: iki kez çekmek bir kez
+     * çekmekle aynı (ikincisi koşullu UPDATE'te 0 satır görür, aynı cevabı alır).
+     *   requires_capture         → succeeded, 200 (+ "ödeme başarılı" mektubu, + bankaya capture)
+     *   zaten capture edilmiş    → 200 (aynı cevap)
+     *   diğer durumlar           → 409
+     *   yok / başka kafenin      → 404
+     */
+    async capture(merchantId, id) {
+      // 1) Koşullu UPDATE + mektup, tek pakette. Kafenin bakiyesi BURADA artıyor (bloke değil, çekim).
+      const captured = await transaction(async (tx) => {
+        const updated = await paymentIntentRepository.capture(id, merchantId, tx);
+        if (updated) await addPaymentSucceededEvent(outboxRepository, updated, tx);
+        return updated;
+      });
+
+      if (captured) {
+        logger.info({ paymentIntentId: id, merchantId }, 'bloke çekildi (capture)');
+        // 2) Bankaya ilet. Banka kapalıysa hata yok: işaret kaldı, bank-sync sonra dener.
+        await bankSync.syncNow(id);
+      }
+
+      // 3) Kazandık mı, zaten çekilmiş miydi, yoksa cancel mi önce davrandı? Son hâle bak.
+      const paymentIntent = await paymentIntentRepository.findForMerchant(id, merchantId);
+      if (!paymentIntent) {
+        throw new AppError(404, 'payment_intent_not_found', 'Ödeme bulunamadı');
+      }
+      const alreadyCaptured =
+        paymentIntent.status === 'succeeded' && paymentIntent.captureMethod === 'manual';
+      if (!alreadyCaptured) {
+        throw new AppError(
+          409,
+          'payment_intent_unexpected_state',
+          `Bu ödeme "${paymentIntent.status}" durumunda, capture edilemez`,
+        );
+      }
+
+      return toResponse(paymentIntent);
+    },
+
+    /**
      * Ödemeyi iptal et. Idempotency-Key gerekmez: iki kez iptal etmek, bir kez iptal etmekle aynı.
      *   requires_payment_method → canceled, 200
+     *   requires_capture        → canceled, 200 + bankaya void (bloke kalkar)
      *   zaten canceled          → 200 (aynı cevap)
-     *   processing / succeeded  → 409
+     *   processing / succeeded  → 409  (çekilmiş para iptal edilmez, iade edilir)
      *   yok / başka kafenin     → 404
      */
     async cancel(merchantId, id) {
       // Önce DENE (tek komut), sonra son durumu oku. Tersini yapsaydık (oku → JS'te kontrol → yaz)
-      // okuma ile yazma arasında gelen bir confirm'ü fark etmez, bankaya giden ödemeyi iptal ederdik.
-      const canceledNow = await paymentIntentRepository.cancel(id, merchantId);
+      // okuma ile yazma arasında gelen bir confirm/capture'ı fark etmezdik.
+      const result = await paymentIntentRepository.cancel(id, merchantId);
+
+      if (result) {
+        logger.info({ paymentIntentId: id, merchantId, result }, 'ödeme iptal edildi');
+      }
+      if (result === 'voided') {
+        // Bankadaki blokeyi kaldır. Banka kapalıysa bank-sync sonra dener.
+        await bankSync.syncNow(id);
+      }
 
       const paymentIntent = await paymentIntentRepository.findForMerchant(id, merchantId);
       if (!paymentIntent) {
@@ -239,10 +295,6 @@ export function createPaymentIntentService({
           'payment_intent_unexpected_state',
           `Bu ödeme "${paymentIntent.status}" durumunda, iptal edilemez`,
         );
-      }
-
-      if (canceledNow) {
-        logger.info({ paymentIntentId: id, merchantId }, 'ödeme iptal edildi');
       }
 
       return toResponse(paymentIntent);
@@ -292,6 +344,9 @@ function toResponse(paymentIntent) {
     currency: paymentIntent.currency,
     description: paymentIntent.description,
     status: paymentIntent.status,
+    captureMethod: paymentIntent.captureMethod,
+    // requires_capture ise: bu ana kadar capture edilmezse otomatik iptal edilir
+    captureBefore: paymentIntent.captureBefore,
     // Son deneme reddedildiyse nedeni; yoksa null
     lastPaymentError: code ? { code, message: DECLINE_MESSAGES[code] ?? 'Ödeme reddedildi' } : null,
     createdAt: paymentIntent.createdAt,

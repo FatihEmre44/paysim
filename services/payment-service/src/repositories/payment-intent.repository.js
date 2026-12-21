@@ -1,3 +1,5 @@
+import { intentAfterBankAnswer } from '../lib/capture.js';
+
 /**
  * REPOSITORY: payment_intents ve payment_attempts tablolarıyla konuşan tek yer.
  *
@@ -46,12 +48,12 @@ export function createPaymentIntentRepository(prisma) {
 
     /**
      * Confirm'ün son adımı: bankanın cevabını attempt'e ve ödemeye yaz.
-     *   onay → attempt "succeeded", ödeme "succeeded"
+     *   onay → attempt "succeeded", ödeme "succeeded" (manual'de "requires_capture")
      *   ret  → attempt "failed",    ödeme tekrar "requires_payment_method" (başka kartla denenebilir)
      * Güncellenmiş ödemeyi döner.
      */
     async finishAttempt(
-      { paymentIntentId, attemptId, approved, declineCode, bankAuthorizationId },
+      { paymentIntentId, attemptId, approved, declineCode, bankAuthorizationId, captureMethod },
       db = prisma,
     ) {
       await db.paymentAttempt.update({
@@ -65,10 +67,7 @@ export function createPaymentIntentRepository(prisma) {
 
       return db.paymentIntent.update({
         where: { id: paymentIntentId },
-        data: {
-          status: approved ? 'succeeded' : 'requires_payment_method',
-          lastPaymentErrorCode: approved ? null : declineCode,
-        },
+        data: intentAfterBankAnswer({ approved, declineCode, captureMethod }),
       });
     },
 
@@ -98,7 +97,7 @@ export function createPaymentIntentRepository(prisma) {
      * Kazanırsa güncellenmiş ödemeyi döner. HER ZAMAN bir transaction'ın içinden (tx) çağrılır.
      */
     async finishPendingAttempt(
-      { paymentIntentId, attemptId, approved, declineCode, bankAuthorizationId },
+      { paymentIntentId, attemptId, approved, declineCode, bankAuthorizationId, captureMethod },
       db,
     ) {
       const { count } = await db.paymentAttempt.updateMany({
@@ -113,26 +112,96 @@ export function createPaymentIntentRepository(prisma) {
 
       return db.paymentIntent.update({
         where: { id: paymentIntentId },
-        data: {
-          status: approved ? 'succeeded' : 'requires_payment_method',
-          lastPaymentErrorCode: approved ? null : declineCode,
-        },
+        data: intentAfterBankAnswer({ approved, declineCode, captureMethod }),
       });
     },
 
     /**
-     * Ödemeyi iptal eder — ama SADECE hâlâ "requires_payment_method" durumundaysa.
-     * Tek komutla (startAttempt gibi): aynı anda gelen bir confirm ödemeyi "processing"e
-     * geçirdiyse bu UPDATE 0 satır görür, bankaya giden ödeme iptal EDİLEMEZ.
-     * Döner: true → iptal edildi, false → durum uymadı (veya ödeme yok / başka kafenin)
+     * Ödemeyi iptal eder. İki durumda mümkün:
+     *   requires_payment_method → canceled                  (bankada bir şey yok)
+     *   requires_capture        → canceled + bankaya "void" (bankadaki blokeyi kaldır)
+     *
+     * Her biri TEK komut (koşullu UPDATE): aynı anda gelen bir confirm/capture ödemenin
+     * durumunu değiştirdiyse UPDATE 0 satır görür, iptal EDİLEMEZ.
+     * Döner: 'canceled' | 'voided' | null (durum uymadı, ödeme yok ya da başka kafenin)
      */
-    async cancel(id, merchantId, db = prisma) {
-      const { count } = await db.paymentIntent.updateMany({
+    async cancel(id, merchantId) {
+      const notPaid = await prisma.paymentIntent.updateMany({
         where: { id, merchantId, status: 'requires_payment_method' },
         data: { status: 'canceled' },
       });
+      if (notPaid.count > 0) return 'canceled';
 
+      const held = await prisma.paymentIntent.updateMany({
+        where: { id, merchantId, status: 'requires_capture' },
+        data: { status: 'canceled', captureBefore: null, pendingBankAction: 'void' },
+      });
+      return held.count > 0 ? 'voided' : null;
+    },
+
+    /**
+     * CAPTURE: bloke edilen parayı çek — SADECE hâlâ requires_capture ise (koşullu UPDATE).
+     * Aynı anda cancel gelirse ikisinden sadece biri satırı değiştirir.
+     * Kazanırsa güncellenmiş ödemeyi döner, kaybederse null. Transaction içinden (tx) çağrılır:
+     * "ödeme başarılı" mektubu da aynı pakette yazılacak.
+     */
+    async capture(id, merchantId, db) {
+      const { count } = await db.paymentIntent.updateMany({
+        where: { id, merchantId, status: 'requires_capture' },
+        data: { status: 'succeeded', captureBefore: null, pendingBankAction: 'capture' },
+      });
+      if (count === 0) return null;
+
+      return db.paymentIntent.findUnique({ where: { id } });
+    },
+
+    /** Süresi dolmuş blokeler: requires_capture VE captureBefore geçmiş. */
+    async findExpiredHolds({ now, limit }) {
+      return prisma.paymentIntent.findMany({
+        where: { status: 'requires_capture', captureBefore: { lt: now } },
+        orderBy: { captureBefore: 'asc' },
+        take: limit,
+      });
+    },
+
+    /**
+     * Süresi dolan blokeyi iptal et (+ bankaya void). Koşullu: kafe TAM o anda capture
+     * ettiyse durum artık requires_capture değildir → 0 satır → false.
+     */
+    async expireHold(id, now) {
+      const { count } = await prisma.paymentIntent.updateMany({
+        where: { id, status: 'requires_capture', captureBefore: { lt: now } },
+        data: { status: 'canceled', captureBefore: null, pendingBankAction: 'void' },
+      });
       return count > 0;
+    },
+
+    /**
+     * Bankaya iletilmeyi bekleyen işler. Bankaya giderken onaylanan denemenin ID'si
+     * (reference) lazım → onaylanan deneme de gelsin.
+     */
+    async findPendingBankActions({ limit }) {
+      return prisma.paymentIntent.findMany({
+        where: { pendingBankAction: { not: null } },
+        include: { attempts: { where: { status: 'succeeded' } } },
+        orderBy: { updatedAt: 'asc' },
+        take: limit,
+      });
+    },
+
+    async findWithApprovedAttempt(id) {
+      return prisma.paymentIntent.findUnique({
+        where: { id },
+        include: { attempts: { where: { status: 'succeeded' } } },
+      });
+    },
+
+    /** Banka işi yaptı → işareti kaldır (sadece hâlâ AYNI iş bekliyorsa). */
+    async clearBankAction(id, action) {
+      await prisma.paymentIntent.updateMany({
+        where: { id, pendingBankAction: action },
+        data: { pendingBankAction: null },
+      });
     },
   };
 }

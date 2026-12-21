@@ -13,6 +13,7 @@ import { createRateLimiter } from './rate-limit.js';
  *   POST /v1/payment-intents           EVET      kafe başına 100/dk →  payment-service
  *   GET  /v1/payment-intents/:id       EVET      kafe başına 100/dk →  payment-service
  *   POST /v1/payment-intents/:id/confirm EVET    kafe başına 100/dk →  payment-service
+ *   POST /v1/payment-intents/:id/capture EVET    kafe başına 100/dk →  payment-service
  *   POST /v1/payment-intents/:id/cancel  EVET    kafe başına 100/dk →  payment-service
  *   GET  /playground                   hayır     yok               →  test arayüzü (SADECE geliştirmede)
  *
@@ -71,6 +72,7 @@ export function createApp({ logger, config, redis, requireApiKey }) {
   app.post('/v1/payment-intents', requireApiKey, merchantLimit, paymentProxy);
   app.get('/v1/payment-intents/:id', requireApiKey, merchantLimit, paymentProxy);
   app.post('/v1/payment-intents/:id/confirm', requireApiKey, merchantLimit, paymentProxy);
+  app.post('/v1/payment-intents/:id/capture', requireApiKey, merchantLimit, paymentProxy);
   app.post('/v1/payment-intents/:id/cancel', requireApiKey, merchantLimit, paymentProxy);
 
   // Test arayüzü (playground/index.html): http://localhost:3000/playground

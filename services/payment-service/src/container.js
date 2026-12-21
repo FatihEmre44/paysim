@@ -6,6 +6,8 @@ import { createIdempotency } from './lib/idempotency.js';
 import { createOutboxRepository } from './repositories/outbox.repository.js';
 import { createPaymentIntentRepository } from './repositories/payment-intent.repository.js';
 import { createPaymentIntentService } from './services/payment-intent.service.js';
+import { createBankSync } from './workers/bank-sync.js';
+import { createCaptureExpirer } from './workers/capture-expirer.js';
 import { createOutboxRelay } from './workers/outbox-relay.js';
 import { createReconciler } from './workers/reconciler.js';
 
@@ -23,11 +25,20 @@ export function createContainer({ prisma, logger, config }) {
 
   const paymentIntentRepository = createPaymentIntentRepository(prisma);
   const outboxRepository = createOutboxRepository(prisma);
+
+  // capture/void kararlarını bankaya iletir; banka kapalıysa 30 sn'de bir tekrar dener
+  const bankSync = createBankSync({
+    paymentIntentRepository,
+    bankClient,
+    logger: logger.child({ component: 'bank-sync' }),
+  });
+
   const paymentIntentService = createPaymentIntentService({
     paymentIntentRepository,
     outboxRepository,
     transaction: (fn) => prisma.$transaction(fn),
     bankClient,
+    bankSync,
     idempotency,
     logger,
   });
@@ -51,5 +62,11 @@ export function createContainer({ prisma, logger, config }) {
     logger: logger.child({ component: 'reconciler' }),
   });
 
-  return { paymentIntentController, outboxRelay, reconciler };
+  // 5 gün içinde capture edilmeyen blokeleri iptal eder (20 dk'da bir)
+  const captureExpirer = createCaptureExpirer({
+    paymentIntentRepository,
+    logger: logger.child({ component: 'capture-expirer' }),
+  });
+
+  return { paymentIntentController, outboxRelay, reconciler, bankSync, captureExpirer };
 }

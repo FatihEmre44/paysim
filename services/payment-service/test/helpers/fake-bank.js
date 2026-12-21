@@ -11,7 +11,8 @@
  * Senaryo biterse son adım tekrarlanır.
  * bank.calls → bankaya gelen bütün sorular (kaç kez soruldu, hangi reference ile)
  *
- * İki fonksiyon da (authorize: "çek", resolve: "ne oldu?") aynı senaryodan cevap verir.
+ * Bütün fonksiyonlar (authorize: "çek", resolve: "ne oldu?", capture, void) aynı senaryodan
+ * cevap verir. capture/void için 'approve' = "tamam, yapıldı".
  */
 import { BankResultUnknownError, BankUnavailableError } from '../../src/clients/bank-client.js';
 
@@ -51,6 +52,17 @@ export function createFakeBank(script) {
     // Reconciliation sorusu: "bu reference'a ne oldu?"
     async resolve(request) {
       return answer(request);
+    },
+
+    // Bloke → çek / bırak. bank.calls'ta { action, reference } olarak görünür.
+    async capture(reference) {
+      const { authorizationId } = answer({ action: 'capture', reference });
+      return { authorizationId, status: 'captured' };
+    },
+
+    async void(reference) {
+      const { authorizationId } = answer({ action: 'void', reference });
+      return { authorizationId, status: 'released' };
     },
   };
 }

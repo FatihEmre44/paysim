@@ -76,7 +76,7 @@ export function createBankClient({ baseUrl, internalToken }) {
      * reference: attempt ID'si. Aynı reference ile tekrar sorulursa banka TEKRAR çekmez,
      * ilk cevabı verir (bank-simulator'daki idempotency).
      */
-    async authorize({ reference, card, amount }) {
+    async authorize({ reference, card, amount, capture = true }) {
       return post('/internal/authorize', {
         reference,
         cardNumber: card.number,
@@ -84,7 +84,21 @@ export function createBankClient({ baseUrl, internalToken }) {
         expYear: card.expYear,
         cvc: card.cvc,
         amount,
+        capture, // false → banka sadece bloke eder, sonra capture/void bekler
       });
+    },
+
+    /**
+     * Bloke edilen parayı çek / blokeyi kaldır. reference: onaylanan denemenin ID'si (att_...).
+     * İkisi de tekrar gönderilmeye güvenli: banka aynı işi iki kez yapmaz, aynı cevabı verir.
+     *   → { authorizationId, status: 'captured' | 'released' }
+     */
+    async capture(reference) {
+      return post(`/internal/authorizations/${encodeURIComponent(reference)}/capture`, {});
+    },
+
+    async void(reference) {
+      return post(`/internal/authorizations/${encodeURIComponent(reference)}/void`, {});
     },
 
     /**
