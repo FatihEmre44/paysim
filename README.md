@@ -4,7 +4,7 @@
 
 Stripe / iyzico tarzı bir **ödeme kuruluşu simülasyonu**. Node.js ile yazılmış mikroservislerden oluşuyor.
 
-Bir kafe (merchant) kayıt olur ve bir API key alır. Müşterisi kartla ödediğinde kafe önce bir **ödeme niyeti** (PaymentIntent) oluşturur, sonra kart bilgisiyle bu niyeti **onaylar**. Sistem sahte bir bankaya kartı sorar. Banka onaylarsa ödeme başarılı olur ve kafenin bakiyesi artar.
+Bir kafe (merchant) kayıt olur ve bir API key alır. Müşterisi kartla ödediğinde kafe önce bir **ödeme niyeti** (PaymentIntent) oluşturur, sonra kart bilgisiyle bu niyeti **onaylar**. Sistem sahte bir bankaya kartı sorar. Banka onaylarsa ödeme başarılı olur ve kafenin bakiyesi artar. Kafe isterse parayı önce sadece **bloke edip** sonra çekebilir, çekilmiş parayı da kısmen ya da tamamen **iade** edebilir.
 
 Projenin asıl konusu gerçek ödeme sistemlerinin çözmek zorunda olduğu sorunlar:
 
@@ -19,6 +19,7 @@ Projenin asıl konusu gerçek ödeme sistemlerinin çözmek zorunda olduğu soru
 - [Servisler](#servisler)
 - [Bir ödemenin yolculuğu](#bir-ödemenin-yolculuğu)
 - [Ödeme durumları](#ödeme-durumları)
+- [Bloke, çekim, iptal, iade](#bloke-çekim-iptal-iade)
 - [Reconciliation: takılı ödemeleri düzeltmek](#reconciliation-takılı-ödemeleri-düzeltmek)
 - [Güvenilirlik: para nasıl kaybolmuyor, nasıl iki kez çekilmiyor?](#güvenilirlik-para-nasıl-kaybolmuyor-nasıl-iki-kez-çekilmiyor)
 - [Çalıştırma](#çalıştırma)
@@ -54,10 +55,10 @@ flowchart LR
     gw -->|"API key doğru mu?"| acc
     gw -.-> redis
     gw -->|"ödeme istekleri"| pay
-    pay -->|"kartı sor"| bank
+    pay -->|"kartı sor / çek /<br/>bırak / iade et"| bank
 
-    pay -->|"PaymentSucceeded<br/>(outbox → relay)"| kafka
-    kafka -->|"bakiyeyi artır<br/>(consumer)"| acc
+    pay -->|"PaymentSucceeded<br/>PaymentRefunded<br/>(outbox → relay)"| kafka
+    kafka -->|"bakiyeyi artır / düşür<br/>(consumer)"| acc
 
     acc --- accdb
     pay --- paydb
@@ -73,12 +74,12 @@ flowchart LR
 
 ## Servisler
 
-| Servis              | Port | Görevi                                                                                                           | Veritabanı   |
-| ------------------- | ---- | ---------------------------------------------------------------------------------------------------------------- | ------------ |
-| **api-gateway**     | 3000 | Tek giriş kapısı. API key doğrulama (Redis'te 30 sn cache), rate limit, istekleri doğru servise yönlendirme      | — (Redis)    |
-| **account-service** | 3001 | Kafeler, API key'ler (hash'lenmiş), bakiyeler. Kafka'dan `PaymentSucceeded` mektuplarını okuyup bakiyeyi artırır | `account_db` |
-| **payment-service** | 3002 | Ödeme niyetleri, denemeler (attempt), durum makinesi, idempotency, outbox + relay, reconciliation                | `payment_db` |
-| **bank-simulator**  | 3003 | Kartı çıkaran bankanın taklidi: test kartları, limitler, onay / ret. Aynı `reference` ile iki kez para çekmez    | `bank_db`    |
+| Servis              | Port | Görevi                                                                                                                     | Veritabanı   |
+| ------------------- | ---- | -------------------------------------------------------------------------------------------------------------------------- | ------------ |
+| **api-gateway**     | 3000 | Tek giriş kapısı. API key doğrulama (Redis'te 30 sn cache), rate limit, istekleri doğru servise yönlendirme                | — (Redis)    |
+| **account-service** | 3001 | Kafeler, API key'ler (hash'lenmiş), bakiyeler. Kafka'dan ödeme ve iade mektuplarını okuyup bakiyeyi değiştirir             | `account_db` |
+| **payment-service** | 3002 | Ödeme niyetleri, denemeler (attempt), durum makinesi, capture / void / iade, idempotency, outbox + relay, reconciliation   | `payment_db` |
+| **bank-simulator**  | 3003 | Kartı çıkaran bankanın taklidi: test kartları, limitler, onay / ret, bloke, iade. Aynı `reference` ile iki kez para çekmez | `bank_db`    |
 
 Ortak paketler (`packages/`):
 
@@ -91,13 +92,15 @@ Ortak paketler (`packages/`):
 
 ### Servisler arası ilişkiler
 
-| Kimden          | Kime            | Nasıl        | Ne için                                                           |
-| --------------- | --------------- | ------------ | ----------------------------------------------------------------- |
-| kafe            | api-gateway     | HTTP         | Bütün dış istekler (`Authorization: Bearer sk_test_...`)          |
-| api-gateway     | account-service | HTTP (iç)    | "Bu API key hangi kafenin?" (`/internal/api-keys/verify`)         |
-| api-gateway     | payment-service | HTTP (proxy) | Ödeme istekleri. Gateway isteğe doğrulanmış `x-merchant-id` ekler |
-| payment-service | bank-simulator  | HTTP (iç)    | "Bu karttan şu kadar çekebilir miyim?" (`/internal/authorize`)    |
-| payment-service | account-service | Kafka        | `PaymentSucceeded` → kafenin bakiyesi artar                       |
+| Kimden          | Kime            | Nasıl        | Ne için                                                                            |
+| --------------- | --------------- | ------------ | ---------------------------------------------------------------------------------- |
+| kafe            | api-gateway     | HTTP         | Bütün dış istekler (`Authorization: Bearer sk_test_...`)                           |
+| api-gateway     | account-service | HTTP (iç)    | "Bu API key hangi kafenin?" (`/internal/api-keys/verify`)                          |
+| api-gateway     | payment-service | HTTP (proxy) | Ödeme istekleri. Gateway isteğe doğrulanmış `x-merchant-id` ekler                  |
+| payment-service | bank-simulator  | HTTP (iç)    | "Bu karttan şu kadar çekebilir miyim?" (`/internal/authorize`)                     |
+| payment-service | bank-simulator  | HTTP (iç)    | "Blokeyi çek / kaldır, parayı iade et" (`/internal/authorizations/:reference/...`) |
+| payment-service | account-service | Kafka        | `PaymentSucceeded` → kafenin bakiyesi artar                                        |
+| payment-service | account-service | Kafka        | `PaymentRefunded` → kafenin bakiyesi düşer                                         |
 
 ---
 
@@ -146,7 +149,10 @@ stateDiagram-v2
     [*] --> requires_payment_method: create
     requires_payment_method --> canceled: cancel
     requires_payment_method --> processing: confirm
-    processing --> succeeded: banka onayladı
+    processing --> succeeded: banka onayladı<br/>(automatic)
+    processing --> requires_capture: banka onayladı<br/>(manual, para sadece bloke)
+    requires_capture --> succeeded: capture
+    requires_capture --> canceled: cancel<br/>veya 5 gün doldu
     processing --> requires_payment_method: banka reddetti<br/>veya bankaya hiç ulaşılamadı
     note right of processing
         Bankanın cevabı kaybolursa
@@ -160,6 +166,46 @@ stateDiagram-v2
 - **Ret** bir hata değil, normal bir sonuç: cevap `200`, `lastPaymentError` dolu. Kafe başka bir kartla tekrar deneyebilir.
 - **Cevap kaybolursa** (zaman aşımı, bağlantı yarıda koptu) ödeme bilerek `processing`'te bırakılır. Banka parayı çekmiş olabilir; ödemeyi geri alırsak kafe tekrar dener ve para iki kez çekilebilir. Bu ödemeleri [reconciliation](#reconciliation-takılı-ödemeleri-düzeltmek) bankaya sorup düzeltir.
 - Durum geçişleri tek SQL komutuyla yapılıyor (`UPDATE ... WHERE status = 'requires_payment_method'`). Aynı anda gelen iki confirm'den sadece biri geçer.
+- **İade durumu değiştirmez.** İade edilen ödeme `succeeded` kalır, ne kadarının iade edildiği `amountRefunded` alanında görünür.
+
+---
+
+## Bloke, çekim, iptal, iade
+
+Oteldeki gibi: girişte karttan para **bloke** edilir, çıkışta **çekilir**. Kalmaktan vazgeçersen bloke kalkar, çekildikten sonra sorun çıkarsa para **iade** edilir.
+
+| İşlem                 | API                                                | Müşterinin parası       | Kafenin bakiyesi |
+| --------------------- | -------------------------------------------------- | ----------------------- | ---------------- |
+| Bloke (authorize)     | `captureMethod: "manual"` ile oluştur ve `confirm` | tutulur, henüz çekilmez | değişmez         |
+| Çekim (capture)       | `POST /v1/payment-intents/:id/capture`             | çekilir                 | artar            |
+| Blokeyi kaldır (void) | `POST /v1/payment-intents/:id/cancel`              | serbest kalır           | değişmez         |
+| İade (refund)         | `POST /v1/refunds`                                 | karta geri döner        | düşer            |
+
+`captureMethod` yazılmazsa `automatic`'tir: onay gelince para hemen çekilir. Bloke edilen ödeme **5 gün** içinde çekilmezse otomatik iptal edilir, müşterinin parası sonsuza kadar kilitli kalmaz.
+
+**İadenin akışı:**
+
+```mermaid
+flowchart TB
+    req["POST /v1/refunds<br/>{ paymentIntentId, amount? }"] --> reserve["TEK transaction:<br/>payı ayır (amount_refunded += X)<br/>+ iade kaydı pending"]
+    reserve --> ask["bankaya gönder<br/>(refundId = ref_...)"]
+    ask -->|yapıldı| ok["TEK transaction:<br/>iade succeeded<br/>+ outbox'a PaymentRefunded"]
+    ask -->|kesin ret| no["TEK transaction:<br/>iade failed<br/>+ ayrılan payı geri bırak"]
+    ask -->|cevap yok| wait["pending kalır,<br/>işçi 30 sn'de bir tekrar dener"]
+    wait --> ask
+```
+
+Banka kesin reddederse ilk adımda ayrılan payın geri bırakılması bir **telafi (compensation)** işlemidir. Birden çok servise yayılan bu "adım at, olmazsa geri al" zincirine **saga** denir.
+
+| Tuzak                                             | Koruma                                                                                                                                      |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| capture ile cancel aynı anda geldi                | `UPDATE ... WHERE status = 'requires_capture'`: sadece biri 1 satır değiştirir, kaybeden **409** alır. Bankaya yalnızca kazananın işi gider |
+| İki iade aynı anda geldi, toplamı ödemeyi aşıyor  | `UPDATE ... WHERE amount_refunded + X <= amount`. Pay bankaya gitmeden **önce** ayrılır. Son güvenlik ağı: veritabanında `CHECK` kuralı     |
+| capture / void / iade sırasında banka kapalı      | Karar veritabanında durur, işçi 30 sn'de bir tekrar gönderir                                                                                |
+| İade bankaya gitti ama cevap kayboldu             | Aynı `refundId` ile tekrar sorulur; banka aynı iadeyi iki kez yapmaz                                                                        |
+| İstek ve işçi aynı iadeyi aynı anda sonuçlandırdı | `UPDATE ... WHERE status = 'pending'`: sadece biri mektup yazar. Yoksa kafenin bakiyesi iki kez düşerdi                                     |
+| Capture bankaya henüz ulaşmadan iade istendi      | İade, capture iletilene kadar bekler. Yoksa banka "bu para çekilmemiş" deyip iadeyi kalıcı olarak reddederdi                                |
+| Kafenin bakiyesi iadeye yetmiyor                  | İade yine yapılır, bakiye **eksiye düşer**. Müşterinin parası kafenin bakiyesine bağlı değildir; eksi bakiye kafenin borcudur               |
 
 ---
 
@@ -311,6 +357,16 @@ curl -X POST http://localhost:3000/v1/payment-intents/pi_.../confirm \
 
 # Bakiye
 curl http://localhost:3000/v1/merchants/me/balance -H "authorization: Bearer $KEY"
+
+# 10 TL'sini iade et (amount yazılmazsa kalanın tamamı iade edilir)
+curl -X POST http://localhost:3000/v1/refunds \
+  -H "authorization: Bearer $KEY" -H "idempotency-key: siparis-1-iade" \
+  -H "content-type: application/json" \
+  -d '{"paymentIntentId": "pi_...", "amount": 1000}'
+
+# Önce bloke et, sonra çek: oluştururken captureMethod "manual", confirm'den sonra capture
+curl -X POST http://localhost:3000/v1/payment-intents/pi_.../capture \
+  -H "authorization: Bearer $KEY"
 ```
 
 | Endpoint                               | Ne yapar                                       |
@@ -320,7 +376,10 @@ curl http://localhost:3000/v1/merchants/me/balance -H "authorization: Bearer $KE
 | `POST /v1/payment-intents`             | Ödeme niyeti oluştur (Idempotency-Key zorunlu) |
 | `GET /v1/payment-intents/:id`          | Ödemenin son durumu                            |
 | `POST /v1/payment-intents/:id/confirm` | Kartla onayla (Idempotency-Key zorunlu)        |
-| `POST /v1/payment-intents/:id/cancel`  | İptal et                                       |
+| `POST /v1/payment-intents/:id/capture` | Bloke edilen parayı çek                        |
+| `POST /v1/payment-intents/:id/cancel`  | İptal et (bloke varsa kaldırır)                |
+| `POST /v1/refunds`                     | Tam veya kısmi iade (Idempotency-Key zorunlu)  |
+| `GET /v1/refunds/:id`                  | İadenin son durumu                             |
 
 Hatalar her zaman aynı formatta: `{ "error": { "code": "...", "message": "..." } }`
 
@@ -336,16 +395,20 @@ pnpm test
 - **Entegrasyon testleri, gerçek Postgres ile.** Transaction geri alma ve "bu kayıt zaten var" hatası Postgres'in kendi davranışı, sahte bir veritabanıyla test edilemez.
 - Her servis kendi **ayrı test veritabanını** kullanır (`account_test`, `payment_test`, `bank_test`). Geliştirme verine dokunulmaz; test veritabanı yoksa kendiliğinden oluşturulur.
 - Banka ve Kafka testlerde **sahte**. Böylece "cevap yolda kayboldu" ya da "Kafka gönderirken çöktü" gibi durumlar istenen an oluşturulabiliyor.
-- Her test, bilerek bozulan kodla denendi: korunan kural kaldırılınca ilgili test kırmızı oluyor.
+- Kritik kurallar kod bilerek bozularak da denendi: korunan kural kaldırılınca ilgili test kırmızı oluyor.
 - Her push'ta GitHub Actions lint, format ve testleri çalıştırır.
 
-| Test dosyası                                   | Neyi koruyor                                                                                                           |
-| ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
-| `account-service/test/balance.service.test.js` | Inbox: aynı mektup (aynı anda bile) bakiyeyi bir kez artırır; kafe yoksa inbox kaydı geri alınır                       |
-| `payment-service/test/confirm.test.js`         | Idempotency, eşzamanlı confirm, ret, banka kapalı, cevap kaybolursa aynı reference / processing                        |
-| `payment-service/test/outbox-relay.test.js`    | Kafka kapalıyken bekleme, gönderme sırasında çökme, en az bir kez teslimat                                             |
-| `payment-service/test/reconciler.test.js`      | Takılı ödeme onay/ret ile düzelir, yeni denemeye dokunulmaz, banka kapalıyken bekler, iki kopya aynı anda → tek mektup |
-| `bank-simulator/test/resolve.test.js`          | "Ne oldu?" sorgusu: görülmemiş reference kapanır, geç kalan çekim para çekemez, yarışta tek kazanan                    |
+| Test dosyası                                           | Neyi koruyor                                                                                                                                |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `account-service/test/balance.service.test.js`         | Inbox: aynı mektup (aynı anda bile) bakiyeyi bir kez değiştirir; iade bakiyeyi düşürür, eksiye inebilir; kafe yoksa inbox kaydı geri alınır |
+| `account-service/test/payment-events.consumer.test.js` | Mektup türüne göre doğru işe gider, bozuk mektup kaybolmaz (bozuk mektup kutusu)                                                            |
+| `payment-service/test/confirm.test.js`                 | Idempotency, eşzamanlı confirm, ret, banka kapalı, cevap kaybolursa aynı reference / processing                                             |
+| `payment-service/test/capture.test.js`                 | Bloke bakiyeyi artırmaz, capture / cancel yarışında tek kazanan, banka kapalıyken bekleme, 5 gün sonra otomatik iptal                       |
+| `payment-service/test/refund.test.js`                  | İadeler toplamı aşamaz, banka kapalıyken aynı ID ile tekrar, kesin rette pay geri bırakılır, tek mektup                                     |
+| `payment-service/test/outbox-relay.test.js`            | Kafka kapalıyken bekleme, gönderme sırasında çökme, en az bir kez teslimat                                                                  |
+| `payment-service/test/reconciler.test.js`              | Takılı ödeme onay/ret ile düzelir, yeni denemeye dokunulmaz, banka kapalıyken bekler, iki kopya aynı anda → tek mektup                      |
+| `bank-simulator/test/resolve.test.js`                  | "Ne oldu?" sorgusu: görülmemiş reference kapanır, geç kalan çekim para çekemez, yarışta tek kazanan                                         |
+| `bank-simulator/test/hold.test.js`                     | Bankada bloke / çekim / void / iade: kart limiti her durumda doğru, aynı iade iki kez yapılmaz                                              |
 
 ---
 
@@ -384,12 +447,12 @@ paysim/
 
 ## Yol haritası
 
-| Faz   | Kapsam                                                                                                          | Durum |
-| ----- | --------------------------------------------------------------------------------------------------------------- | ----- |
-| **1** | Gateway, ödeme oluştur / onayla / iptal, bakiye, Kafka + outbox + inbox, idempotency, Redis                     | ✅    |
-| **2** | ✅ Reconciliation (takılı `processing` ödemeleri) · authorize / capture / void / refund, saga, settlement (T+1) | ⏳    |
-| **3** | Ledger (çift taraflı muhasebe), taksit, abonelik                                                                |       |
-| **4** | Observability (OpenTelemetry, Grafana)                                                                          |       |
+| Faz   | Kapsam                                                                                                   | Durum |
+| ----- | -------------------------------------------------------------------------------------------------------- | ----- |
+| **1** | Gateway, ödeme oluştur / onayla / iptal, bakiye, Kafka + outbox + inbox, idempotency, Redis              | ✅    |
+| **2** | ✅ Reconciliation · ✅ authorize / capture / void / refund (saga) · settlement (T+1) · kart tokenization | ⏳    |
+| **3** | Ledger (çift taraflı muhasebe), taksit, abonelik                                                         |       |
+| **4** | Observability (OpenTelemetry, Grafana)                                                                   |       |
 
 ---
 

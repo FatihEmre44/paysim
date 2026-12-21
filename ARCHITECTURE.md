@@ -2,7 +2,7 @@
 
 JavaScript (Node.js) ile yazılmış, mikroservis mimarisinde bir **ödeme kuruluşu (payment processor) simülasyonu**. Model olarak Stripe / iyzico örnek alınmıştır.
 
-> Son güncelleme: 2026-12-08 · Durum: Faz 1 kararları (detaylar dahil) tamamlandı, kodlama başlamadı.
+> Son güncelleme: 2026-12-21 · Durum: Faz 1 tamamlandı. Faz 2'de reconciliation ve capture / void / refund bitti; settlement ve tokenization sırada.
 
 ---
 
@@ -62,17 +62,18 @@ Bir merchant (satıcı / üye işyeri) sisteme kayıt olur ve bir API key alır.
 POST /payment-intents
         │
         ▼
-REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
-        │ confirm
-        ▼
-    PROCESSING  (bankaya soruluyor)
-     │        │
-     ▼        ▼
- SUCCEEDED   banka reddetti → tekrar REQUIRES_PAYMENT_METHOD
+REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED <──cancel / 5 gün doldu──┐
+        │ confirm                                                     │
+        ▼                                                             │
+    PROCESSING ──banka onayladı (manual)──> REQUIRES_CAPTURE ─────────┘
+     │        │                                    │ capture
+     │        └─ banka reddetti                    │
+     │           → REQUIRES_PAYMENT_METHOD         │
+     └──banka onayladı (automatic)──> SUCCEEDED <──┘
 ```
 
-- Oluşturma: `{ amount, description? }`. `amount` kuruş cinsinden tam sayı (en fazla 1.000.000,00 TL), `description` kafenin kendi notu (isteğe bağlı, en fazla 500 karakter).
-- Durum değerleri API'de Stripe'taki gibi küçük harf: `requires_payment_method`, `processing`, `succeeded`, `canceled`.
+- Oluşturma: `{ amount, description?, captureMethod? }`. `amount` kuruş cinsinden tam sayı (en fazla 1.000.000,00 TL), `description` kafenin kendi notu (isteğe bağlı, en fazla 500 karakter).
+- Durum değerleri API'de Stripe'taki gibi küçük harf: `requires_payment_method`, `processing`, `requires_capture`, `succeeded`, `canceled`.
 - Bir kafe başka bir kafenin ödemesini isterse **404** `payment_intent_not_found` döner (403 değil): "var ama senin değil" bilgisi sızmasın. Sorgu her zaman `id` **ve** `merchantId` ile yapılır.
 - `merchant_id` bir foreign key değildir; merchant tablosu başka servisin veritabanında. Kafenin varlığını gateway'deki API key kontrolü garanti eder.
 - Ret durumunda aynı intent **başka bir kartla** yeniden denenebilir.
@@ -97,32 +98,64 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 
 - `POST /payment-intents/:id/cancel`. Gövde ve Idempotency-Key yok, iki kez iptal etmek bir kez iptal etmekle aynı.
 - `requires_payment_method` → `canceled`, **200**. Zaten `canceled` ise yine **200** ve aynı cevap.
-- `processing` veya `succeeded` → **409** `payment_intent_unexpected_state`. Bankaya gitmiş bir ödeme iptal edilemez (geri ödeme Faz 2'de).
-- Durum geçişi tek SQL komutuyla yapılır (`UPDATE ... WHERE status = 'requires_payment_method'`), son durum ondan sonra okunur. Aynı anda gelen cancel ve confirm'den sadece biri kazanır.
+- `requires_capture` → `canceled`, **200**. Bankadaki bloke de kaldırılır (void).
+- `processing` veya `succeeded` → **409** `payment_intent_unexpected_state`. Çekilmiş para iptal edilmez, iade edilir (bkz. 4.6).
+- Durum geçişi koşullu SQL komutuyla yapılır (`UPDATE ... WHERE status = ...`), son durum ondan sonra okunur. Aynı anda gelen cancel ve confirm'den (ya da cancel ve capture'dan) sadece biri kazanır.
 
 ### 4.3 Kart bilgisi
 
 - `confirm` isteğinde kart numarası, son kullanma tarihi ve CVV düz olarak gelir (kartlar sahtedir).
 - payment-service bu bilgiyi bank-simulator'a iletir.
 - Veritabanına **sadece son 4 hane ve kart markası** yazılır. **CVV asla saklanmaz.**
-- Tokenization Faz 2'de eklenecek.
+- Tokenization Faz 2'de eklenecek (henüz yapılmadı).
 
 ### 4.5 bank-simulator
 
 - Kartlar `bank_db`'de durur (`cards`). Limitli kartta her onaylanan çekim limiti **gerçekten düşürür**.
-- Gelen her çekim isteği, onaylansa da reddedilse de `authorizations` tablosuna yazılır (Faz 2'de iade/iptal için).
+- Gelen her çekim isteği, onaylansa da reddedilse de `authorizations` tablosuna yazılır. İadeler `refunds` tablosundadır.
 - Kart numarası, son kullanma tarihi **ve CVV** kontrol edilir.
 - Ret bir hata değil, normal bir cevaptır: **200** `{ approved: false, declineCode }`. HTTP hata kodları (5xx) sadece gerçek arızalar için kullanılır.
 - Dışarıya açık değildir: gateway'de yolu yoktur, sadece `x-internal-token` ile çağrılır.
 - Test kartları seed script'i ile eklenir (`pnpm db:seed`). Tekrar çalıştırılınca limitler başa döner.
-- Endpoint: `POST /internal/authorize` `{ reference, cardNumber, expMonth, expYear, cvc, amount }` → `{ authorizationId, approved, declineCode? }`. Bilinmeyen kart numarası → `incorrect_number`.
+- Endpoint: `POST /internal/authorize` `{ reference, cardNumber, expMonth, expYear, cvc, amount, capture? }` → `{ authorizationId, approved, declineCode? }`. Bilinmeyen kart numarası → `incorrect_number`.
 - **Race condition:** Limit "yetiyorsa düşür" diye **tek SQL komutuyla** düşürülür (`UPDATE ... WHERE available_limit >= amount`). Ek güvenlik ağı: `CHECK (available_limit >= 0)` (Prisma yazamadığı için migration'a elle eklendi).
 - **Idempotency:** Her istek benzersiz bir `reference` taşır (payment-service'teki deneme ID'si). Aynı reference tekrar gelirse yeniden çekim yapılmaz, ilk cevap döner. Aynı reference farklı tutar/kartla gelirse **409** `reference_conflict`. Limit düşürme ve kayıt tek transaction'dadır; aynı reference'la eşzamanlı iki istekte unique kuralı ikincisini geri alır.
 
+- **Bloke / çekim / iade:** `capture: false` ile onaylanan çekim `held` (bloke) olur; limit yine düşer. Sonrası:
+  - `POST /internal/authorizations/:reference/capture` → `held` → `captured`
+  - `POST /internal/authorizations/:reference/void` → `held` → `released`, kart limiti geri açılır
+  - `POST /internal/authorizations/:reference/refunds` `{ refundId, amount }` → limit iade kadar geri açılır. Çekilmemiş ya da tutarı aşan iade kesin reddedilir: **200** `{ approved: false, declineCode }` (`not_captured`, `amount_exceeds_captured`)
+  - Üçü de tekrar gönderilmeye güvenlidir: aynı iş iki kez yapılmaz, aynı cevap döner.
+
 ### 4.4 Merchant bakiyesi
 
-- Başarılı ödeme sonrası tutar hemen **available** (kullanılabilir) bakiyeye eklenir.
+- Para **çekilince** tutar hemen **available** (kullanılabilir) bakiyeye eklenir. Bloke (`requires_capture`) ve void bakiyeyi değiştirmez.
+- İade bakiyeyi düşürür ve bakiye **eksiye inebilir**: iade kafenin bakiyesine bakılarak reddedilmez, eksi bakiye kafenin borcudur.
 - Tabloda baştan `pending` ve `available` diye iki alan bulunur. Settlement (T+1) Faz 2'de devreye girer.
+
+### 4.6 Capture, void, refund (Faz 2)
+
+**Otel modeli:** authorize = bloke, capture = çek, void = blokeyi kaldır, refund = çekilmişi geri ver.
+
+- **`captureMethod`:** `automatic` (varsayılan, onayda para hemen çekilir) veya `manual` (onayda sadece bloke, `requires_capture`).
+- **Capture:** `POST /payment-intents/:id/capture`. Gövde ve Idempotency-Key yok, cancel gibi doğası gereği idempotent. `requires_capture` → `succeeded` ve `PaymentSucceeded` mektubu tek transaction'da yazılır. Kısmi capture yok.
+- **Süre:** Bloke **5 gün** içinde çekilmezse otomatik void edilir (`workers/capture-expirer.js`, 20 dakikada bir bakar). Otomatik çekim seçilmedi: müşteri ürünü hiç almamış olabilir.
+- **Önce bizim veritabanı, sonra banka:** capture / cancel yarışının kazananını koşullu `UPDATE` seçer, bankaya sadece kazananın işi gider. Kararla birlikte `pending_bank_action` işareti konur; banka kapalıysa işaret kalır ve `workers/bank-sync.js` 30 saniyede bir tekrar gönderir. İstek sırasında banka bir kez hemen denenir, ama kafenin cevabı bankanın sonucuna bağlı değildir.
+
+**Refund:** `POST /refunds` `{ paymentIntentId, amount? }` + `Idempotency-Key` (zorunlu), `GET /refunds/:id`.
+
+- Kısmi iade var. `amount` yazılmazsa kalanın tamamı iade edilir. Ödeme `succeeded` kalır, `amountRefunded` artar.
+- Sadece `succeeded` ödeme iade edilir; değilse **409** `payment_intent_unexpected_state`. Kalan tutarı aşarsa **409** `refund_amount_exceeds_remaining`.
+- Akış:
+  1. Pay ayrılır (`UPDATE ... SET amount_refunded = amount_refunded + X WHERE status = 'succeeded' AND amount_refunded + X <= amount`) ve `pending` iade kaydı oluşturulur. Bankaya gitmeden **önce**, tek transaction'da.
+  2. Bankaya `refundId` = iade ID'si (`ref_...`) ile gönderilir. Banka aynı ID'yi iki kez iade etmez.
+  3. Sonuç tek transaction'da yazılır:
+     - yapıldı → iade `succeeded` + `PaymentRefunded` mektubu
+     - kesin ret → iade `failed` + ayrılan pay geri bırakılır (**telafi**)
+     - cevap yok → `pending` kalır, `workers/refund-sender.js` 30 saniyede bir tekrar dener
+- Sonuç `WHERE status = 'pending'` ile yazılır. İstek ve işçi aynı iadeyi aynı anda sonuçlandırırsa tek mektup yazılır.
+- Capture'ı bankaya henüz iletilmemiş ödemenin iadesi bekler. Banka o parayı hâlâ bloke sandığı için iadeyi kalıcı olarak reddederdi.
+- **Güvenlik ağı:** `CHECK (amount_refunded >= 0 AND amount_refunded <= amount)`, hem `payment_db` hem `bank_db`'de.
 
 ---
 
@@ -136,6 +169,7 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 | api-gateway     | account-service | API key'in hangi merchant'a ait olduğunu sormak (sonuç Redis'te cache'lenir) |
 | api-gateway     | payment-service | PaymentIntent istekleri                                                      |
 | payment-service | bank-simulator  | Kart sorgusu. Sonuç merchant'a aynı istekte döner                            |
+| payment-service | bank-simulator  | Capture, void, iade. Banka kapalıysa arka planda tekrar denenir              |
 
 **Gateway kuralları:**
 
@@ -155,11 +189,12 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 - **Topic yapısı:** her servisin kendi event kutusu vardır. Örnek: `payment.events`.
 - **Mesaj key'i:** `paymentIntentId`. Aynı ödemenin mesajları aynı partition'a düşer, böylece sıraları korunur.
 - **Faz 1 akışı:** payment-service `PaymentSucceeded` event'ini yayınlar. account-service bunu dinler ve merchant bakiyesini artırır.
+- **Faz 2 (iade):** payment-service `PaymentRefunded` event'ini yayınlar (`refundId`, iade edilen tutar). account-service merchant bakiyesini düşürür.
 - **Format:** JSON. Event şemaları `packages/events` ortak paketinde tanımlanır ve **Zod** ile çalışma anında doğrulanır.
 
 ### 5.3 Güvenilirlik desenleri
 
-- **Transactional Outbox:** Event'ler Kafka'ya doğrudan gönderilmez. İş verisiyle **aynı transaction** içinde `outbox_events` tablosuna yazılır (`id` = eventId, `topic`, `key` = paymentIntentId, `payload` = zarfın tamamı, `published_at` = null → henüz gönderilmedi). Confirm başarılı olunca `PaymentSucceeded` mektubu, ödemenin `succeeded` olduğu transaction'da yazılır. Ret ve iptal mektup üretmez. Mektupta sadece sözleşmedeki alanlar bulunur (kafenin `description`'ı gibi bilgiler başka servise gitmez).
+- **Transactional Outbox:** Event'ler Kafka'ya doğrudan gönderilmez. İş verisiyle **aynı transaction** içinde `outbox_events` tablosuna yazılır (`id` = eventId, `topic`, `key` = paymentIntentId, `payload` = zarfın tamamı, `published_at` = null → henüz gönderilmedi). `PaymentSucceeded` mektubu ödemenin, `PaymentRefunded` mektubu iadenin `succeeded` olduğu transaction'da yazılır. Ret, bloke ve iptal mektup üretmez. Mektupta sadece sözleşmedeki alanlar bulunur (kafenin `description`'ı gibi bilgiler başka servise gitmez).
 - **Outbox relay:** Servis içindeki bir **polling** döngüsü, gönderilmemiş kayıtları periyodik olarak okur ve Kafka'ya basar (`src/workers/outbox-relay.js`, kütüphane `@confluentinc/kafka-javascript`).
   - Her saniye en eski 100 mektubu okur (`published_at IS NULL ORDER BY created_at`). Paket doluysa beklemeden devam eder. Turlar üst üste binmez (`setInterval` değil, tur bitince `setTimeout`).
   - `published_at`, ancak Kafka mesajları kaydettikten **sonra** yazılır. Gönderilmiş mektuplar silinmez.
@@ -168,7 +203,7 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
   - **Kafka'ya bağımlılık:** Kafka kapalıysa ödeme API'si çalışmaya devam eder. Mektuplar kutuda birikir, relay 5 saniyede bir tekrar dener, Kafka gelince hepsini gönderir. Kapanışta (graceful shutdown) önce relay durur, sonra veritabanı bağlantısı kapanır.
   - Birden fazla payment-service kopyası çalışırsa aynı mektubu iki kopya da gönderebilir. En az bir kez teslimat zaten bunu kabul ettiği için sorun değildir.
 - **Consumer idempotency:** İşlenen mesaj ID'leri bir `processed_messages` (inbox) tablosunda tutulur. Tekrar gelen mesaj atlanır.
-  - account-service consumer'ı (`src/workers/payment-events.consumer.js`, group `account-service`, ilk açılışta topic'in başından okur) her mektup için **tek transaction'da** inbox kaydını yazar ve bakiyeyi artırır. Aynı `eventId` ikinci kez gelirse inbox P2002 verir → `duplicate`, hiçbir şey değişmez.
+  - account-service consumer'ı (`src/workers/payment-events.consumer.js`, group `account-service`, ilk açılışta topic'in başından okur) her mektup için **tek transaction'da** inbox kaydını yazar ve bakiyeyi değiştirir (ödeme → artır, iade → düşür). Aynı `eventId` ikinci kez gelirse inbox P2002 verir → `duplicate`, hiçbir şey değişmez.
   - Kafka'ya "işledim" bilgisi (offset) ancak işlem başarıyla bitince kaydedilir. Arada çökerse mektup tekrar gelir ve inbox onu ayıklar.
   - **Bozuk mektup kutusu (dead-letter):** JSON olmayan, Zod şemasına uymayan ya da kafesi (bakiye satırı) bulunamayan mektuplar `payment.events.dlq` topic'ine atılır (nedeni `reason` header'ında). Diğer mektuplar beklemez. Kafe bulunamazsa transaction geri alınır, inbox'a kayıt düşmez; böylece mektup düzeltildikten sonra tekrar işlenebilir.
   - **Geçici hatalar** (veritabanı kapalı vs.): 5 saniye beklenir, aynı mektup tekrar denenir. Mektup asla atlanmaz.
@@ -187,10 +222,10 @@ REQUIRES_PAYMENT_METHOD ──cancel──> CANCELED
 | Katmanlar                       | `routes → controller → service → repository` | Her katmanın tek görevi var; repository Prisma ile konuşur                              |
 | Doğrulama                       | **Zod**                                      | Hem HTTP istekleri hem Kafka event'leri için                                            |
 | Bağımlılık bağlama              | Elle, servis başına bir `container.js`       | Ek kütüphane kullanılmaz                                                                |
-| Geliştirme ortamında çalıştırma | `node --watch` (ek araç gerekmez)            |                                                                                         |
+| Geliştirme ortamında çalıştırma | **nodemon**                                  | `node --watch` Windows'ta dosya sadece okununca da yeniden başlatıyordu                 |
 | Paket yöneticisi                | **pnpm** (`npm i -g pnpm` ile kurulur)       |                                                                                         |
 | Kod kalitesi                    | **ESLint + Prettier**                        |                                                                                         |
-| Versiyon kontrolü               | **Git** (lokal), GitHub sonra                |                                                                                         |
+| Versiyon kontrolü               | **Git + GitHub**                             | Her push'ta GitHub Actions: lint, format, testler                                       |
 | Repo yapısı                     | **Monorepo + pnpm workspaces**               | `services/*`, `packages/*`                                                              |
 | Veritabanı                      | **PostgreSQL**                               |                                                                                         |
 | ORM                             | **Prisma**                                   | Her servisin kendi `schema.prisma` dosyası olur. Outbox için interactive `$transaction` |
@@ -251,9 +286,9 @@ paymentsim/
 
    Bütün kartlarda son kullanma 12/2030 (süresi dolmuş hariç), CVV `123`. Timeout senaryosu Faz 2'de eklenecek.
 
-3. **Idempotency-Key:** `POST /payment-intents` ve `POST /payment-intents/:id/confirm` isteklerinde zorunlu. Cancel isteği zaten doğası gereği idempotent.
+3. **Idempotency-Key:** `POST /payment-intents`, `POST /payment-intents/:id/confirm` ve `POST /refunds` isteklerinde zorunlu. Cancel ve capture zaten doğası gereği idempotent.
    - Etiket **kafeye özel**: birincil anahtar `(merchant_id, key)`. Farklı kafelerin aynı isimli etiketleri birbirini görmez.
-   - Aynı etiket + aynı istek → iş tekrar yapılmaz, saklanan cevap **birebir** döner (`Idempotent-Replayed: true` header'ı ile).
+   - Aynı etiket + aynı istek → iş tekrar yapılmaz, saklanan cevap **birebir** döner (`Idempotent-Replayed: true` header'ı ile). İstisna iade: aynı iadenin **güncel** hâli döner, çünkü ilk cevap `pending` iken iade sonradan tamamlanmış olabilir.
    - Aynı etiket + farklı istek (gövde veya endpoint) → **422** `idempotency_key_reused`.
    - Etiketler **24 saat** geçerli; sonra aynı etiket yeni istek sayılır.
    - Etiket kontrolü, asıl iş ve cevabın kaydı tek transaction'da. Aynı etiketle eşzamanlı isteklerde birincil anahtar çakışması (P2002) kaybedeni geri alır; kaybeden kazananın cevabını döner.
