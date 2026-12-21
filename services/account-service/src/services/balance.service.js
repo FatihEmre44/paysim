@@ -39,48 +39,51 @@ export function createBalanceService({
 
     /**
      * Kafka'dan PaymentSucceeded mektubu geldi → kafenin bakiyesini artır.
-     *
-     *   event = {
-     *     eventId: 'uuid...', type: 'PaymentSucceeded', version: 1, occurredAt: '...',
-     *     payload: { paymentIntentId, merchantId, amount, currency }
-     *   }
-     *
-     * Döner (consumer buna göre davranır):
-     *   'applied'            → bakiye artırıldı
-     *   'duplicate'          → bu mektup daha önce işlenmiş, hiçbir şey yapılmadı
-     *   'merchant_not_found' → kafenin bakiye satırı yok → consumer bozuk mektup kutusuna atar
-     *
-     * Elindeki araçlar:
-     *   transaction((tx) => ...)                                    → paketi aç
-     *   processedMessageRepository.add({ eventId, type }, tx)       → aynı eventId 2. kez gelirse P2002 fırlatır
-     *   balanceRepository.credit(merchantId, amount, tx)            → true / false (satır yoksa)
-     *   isUniqueViolation(err) → P2002 mi? (merchant.service.js'teki kontrolün aynısı, kendin yaz ya da oradan al)
+     *   payload: { paymentIntentId, merchantId, amount, currency }
      */
     async applyPaymentSucceeded(event) {
-      try {
-        // TEK paket: inbox kaydı + bakiye artışı ya birlikte olur ya hiç olmaz
-        await transaction(async (tx) => {
-          // 1. mektubu işlenmiş olarak kaydet (aynı eventId daha önce yazıldıysa → P2002)
-          await processedMessageRepository.add({ eventId: event.eventId, type: event.type }, tx);
+      return applyOnce(event, balanceRepository.credit);
+    },
 
-          // 2. bakiyeyi artır (false → kafenin bakiye satırı yok)
-          const credited = await balanceRepository.credit(
-            event.payload.merchantId,
-            event.payload.amount,
-            tx,
-          );
-
-          // 3. kafe yoksa throw → paket geri alınır, 1'deki inbox kaydı da silinir.
-          //    Böylece mektup bozuk mektup kutusundan sonra tekrar işlenebilir.
-          if (!credited) throw new MerchantNotFoundError(event.payload.merchantId);
-        });
-        return 'applied';
-      } catch (err) {
-        // Paketin DIŞINDA: neden başarısız olduğunu ayıkla
-        if (isUniqueViolation(err)) return 'duplicate'; // mektup tekrar gelmiş
-        if (err instanceof MerchantNotFoundError) return 'merchant_not_found';
-        throw err; // beklenmeyen hata (veritabanı kapalı vs.) → consumer 5 sn sonra tekrar dener
-      }
+    /**
+     * Kafka'dan PaymentRefunded mektubu geldi → kafenin bakiyesini düşür (eksiye düşebilir).
+     *   payload: { refundId, paymentIntentId, merchantId, amount, currency }
+     *   amount = iade edilen tutar (kısmi iadede ödemenin tamamı değil)
+     */
+    async applyPaymentRefunded(event) {
+      return applyOnce(event, balanceRepository.debit);
     },
   };
+
+  /**
+   * Mektubu BİR kez uygula: inbox kaydı + bakiye değişikliği tek pakette.
+   * changeBalance: credit (artır) ya da debit (düşür) → (merchantId, amount, tx) => true / false
+   *
+   * Döner (consumer buna göre davranır):
+   *   'applied'            → bakiye değişti
+   *   'duplicate'          → bu mektup daha önce işlenmiş, hiçbir şey yapılmadı
+   *   'merchant_not_found' → kafenin bakiye satırı yok → consumer bozuk mektup kutusuna atar
+   */
+  async function applyOnce(event, changeBalance) {
+    try {
+      // TEK paket: inbox kaydı + bakiye değişikliği ya birlikte olur ya hiç olmaz
+      await transaction(async (tx) => {
+        // 1. mektubu işlenmiş olarak kaydet (aynı eventId daha önce yazıldıysa → P2002)
+        await processedMessageRepository.add({ eventId: event.eventId, type: event.type }, tx);
+
+        // 2. bakiyeyi değiştir (false → kafenin bakiye satırı yok)
+        const changed = await changeBalance(event.payload.merchantId, event.payload.amount, tx);
+
+        // 3. kafe yoksa throw → paket geri alınır, 1'deki inbox kaydı da silinir.
+        //    Böylece mektup bozuk mektup kutusundan sonra tekrar işlenebilir.
+        if (!changed) throw new MerchantNotFoundError(event.payload.merchantId);
+      });
+      return 'applied';
+    } catch (err) {
+      // Paketin DIŞINDA: neden başarısız olduğunu ayıkla
+      if (isUniqueViolation(err)) return 'duplicate'; // mektup tekrar gelmiş
+      if (err instanceof MerchantNotFoundError) return 'merchant_not_found';
+      throw err; // beklenmeyen hata (veritabanı kapalı vs.) → consumer 5 sn sonra tekrar dener
+    }
+  }
 }

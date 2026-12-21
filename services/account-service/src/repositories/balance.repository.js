@@ -19,5 +19,18 @@ export function createBalanceRepository(prisma) {
       });
       return count > 0;
     },
+
+    /**
+     * Kafenin bakiyesini `amount` kuruş düşürür (iade). credit'in tersi, yine tek komut.
+     * "Bakiye yetiyor mu?" kontrolü BİLEREK yok: müşteri parasını zaten geri aldı, bakiye
+     * eksiye düşebilir (kafe parayı çekmiş olabilir). Eksi = kafenin bize borcu.
+     */
+    async debit(merchantId, amount, db = prisma) {
+      const { count } = await db.balance.updateMany({
+        where: { merchantId },
+        data: { available: { decrement: BigInt(amount) } },
+      });
+      return count > 0;
+    },
   };
 }

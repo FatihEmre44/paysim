@@ -62,4 +62,7 @@ export function createPaymentRefunded(payload) {
 //   if (!result.success) { ...bozuk mesaj... }
 // ---------------------------------------------------------------------------
 
-export const paymentEventSchema = z.discriminatedUnion('type', [paymentSucceededSchema]);
+export const paymentEventSchema = z.discriminatedUnion('type', [
+  paymentSucceededSchema,
+  paymentRefundedSchema,
+]);

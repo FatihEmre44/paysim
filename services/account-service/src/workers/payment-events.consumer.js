@@ -2,11 +2,12 @@ import { paymentEventSchema, Topics } from '@paymentsim/events';
 import { ensureTopics } from '@paymentsim/kafka';
 
 /**
- * CONSUMER: payment.events topic'indeki mektupları alır, kafenin bakiyesini artırır.
+ * CONSUMER: payment.events topic'indeki mektupları alır, kafenin bakiyesini değiştirir
+ * (PaymentSucceeded → artır, PaymentRefunded → düşür).
  *
  *   her mektup için:
  *     1. JSON + Zod kontrolü → bozuksa: bozuk mektup kutusuna (dead-letter) at, devam et
- *     2. balanceService.applyPaymentSucceeded → TEK transaction: inbox kaydı + bakiye artışı
+ *     2. balanceService.applyPayment... → TEK transaction: inbox kaydı + bakiye değişikliği
  *          'duplicate'          → zaten işlenmiş (en az bir kez teslimat), atla
  *          'merchant_not_found' → bozuk mektup kutusuna at (S2 kararı: a)
  *     3. Beklenmeyen hata (veritabanı kapalı vs.) → 5 sn bekle, hata fırlat
@@ -58,25 +59,42 @@ export function createPaymentEventsConsumer({ kafka, balanceService, logger }) {
       return sendToDeadLetter(message, 'invalid_message', err.message);
     }
 
-    // 2) Türe göre işle. (Şimdilik tek tür var; yeni tür eklenince buraya bir case gelir.)
+    // 2) Türe göre işle. Yeni tür eklenince buraya bir case gelir.
     switch (event.type) {
-      case 'PaymentSucceeded': {
-        const result = await balanceService.applyPaymentSucceeded(event);
-        if (result === 'merchant_not_found') {
-          return sendToDeadLetter(message, 'merchant_not_found', event.payload.merchantId);
-        }
-        logger.info(
-          {
-            eventId: event.eventId,
-            merchantId: event.payload.merchantId,
-            amount: event.payload.amount,
-            result,
-          },
-          result === 'duplicate' ? 'mektup zaten işlenmiş, atlandı' : 'bakiye artırıldı',
+      case 'PaymentSucceeded':
+        return handleResult(
+          message,
+          event,
+          await balanceService.applyPaymentSucceeded(event),
+          'bakiye artırıldı',
         );
-        return;
-      }
+      case 'PaymentRefunded':
+        return handleResult(
+          message,
+          event,
+          await balanceService.applyPaymentRefunded(event),
+          'bakiye düşürüldü (iade)',
+        );
+      default:
+        // Sözleşmede var ama burada case'i unutulmuş: sessizce yutma, kutuda beklesin
+        return sendToDeadLetter(message, 'unhandled_event_type', event.type);
     }
+  }
+
+  async function handleResult(message, event, result, appliedMessage) {
+    if (result === 'merchant_not_found') {
+      return sendToDeadLetter(message, 'merchant_not_found', event.payload.merchantId);
+    }
+    logger.info(
+      {
+        eventId: event.eventId,
+        type: event.type,
+        merchantId: event.payload.merchantId,
+        amount: event.payload.amount,
+        result,
+      },
+      result === 'duplicate' ? 'mektup zaten işlenmiş, atlandı' : appliedMessage,
+    );
   }
 
   async function connect() {

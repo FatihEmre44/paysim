@@ -41,7 +41,7 @@ export function createContainer({ prisma, logger, config }) {
   });
   const balanceController = createBalanceController({ balanceService });
 
-  // Kafka'dan ödeme mektuplarını alıp bakiyeyi artıran consumer (main.js başlatır/durdurur)
+  // Kafka'dan ödeme mektuplarını alıp bakiyeyi değiştiren consumer (main.js başlatır/durdurur)
   const kafka = createKafka({ brokers: config.KAFKA_BROKERS, clientId: 'account-service', logger });
   const paymentEventsConsumer = createPaymentEventsConsumer({
     kafka,
