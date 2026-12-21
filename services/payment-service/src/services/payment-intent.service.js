@@ -341,6 +341,7 @@ function toResponse(paymentIntent) {
   return {
     id: paymentIntent.id,
     amount: Number(paymentIntent.amount),
+    amountRefunded: Number(paymentIntent.amountRefunded), // yapılan + bekleyen iadeler
     currency: paymentIntent.currency,
     description: paymentIntent.description,
     status: paymentIntent.status,

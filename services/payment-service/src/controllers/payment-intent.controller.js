@@ -1,5 +1,5 @@
-import { AppError } from '@paymentsim/http';
 import { z } from 'zod';
+import { requireIdempotencyKey } from '../lib/idempotency-key.js';
 
 const createSchema = z.object({
   // Kuruş cinsinden tam sayı. Üst sınır: 1.000.000,00 TL (simülasyon için makul bir tavan)
@@ -107,26 +107,4 @@ export function createPaymentIntentController({ paymentIntentService }) {
       res.json(paymentIntent);
     },
   };
-}
-
-/** Idempotency-Key header'ı zorunlu (ARCHITECTURE.md 8.3). Genelde bir UUID olur. */
-function requireIdempotencyKey(req) {
-  const key = req.get('idempotency-key');
-
-  if (!key) {
-    throw new AppError(
-      400,
-      'idempotency_key_required',
-      "Idempotency-Key header'ı gerekli (ör. rastgele bir UUID)",
-    );
-  }
-  if (key.length > 255) {
-    throw new AppError(
-      400,
-      'idempotency_key_too_long',
-      'Idempotency-Key en fazla 255 karakter olabilir',
-    );
-  }
-
-  return key;
 }

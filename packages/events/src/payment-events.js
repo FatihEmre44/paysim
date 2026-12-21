@@ -29,6 +29,30 @@ export function createPaymentSucceeded(payload) {
 }
 
 // ---------------------------------------------------------------------------
+// PaymentRefunded (v1)
+// Yayınlayan: payment-service (banka iadeyi yaptıktan sonra)
+// Dinleyen:   account-service (merchant bakiyesini düşürür; eksiye düşebilir)
+// ---------------------------------------------------------------------------
+
+export const paymentRefundedSchema = z.object({
+  eventId: z.uuid(),
+  type: z.literal('PaymentRefunded'),
+  version: z.literal(1),
+  occurredAt: z.iso.datetime(),
+  payload: z.object({
+    refundId: z.string().min(1),
+    paymentIntentId: z.string().min(1),
+    merchantId: z.string().min(1),
+    amount: z.number().int().positive(), // İADE edilen tutar (kuruş), ödemenin tamamı değil
+    currency: z.literal('TRY'),
+  }),
+});
+
+export function createPaymentRefunded(payload) {
+  return createEvent('PaymentRefunded', 1, payload);
+}
+
+// ---------------------------------------------------------------------------
 // payment.events topic'ine düşebilecek bütün event'ler.
 // Yeni bir event eklendiğinde listeye de eklenir.
 // Zod, gelen mesajın `type` alanına bakıp doğru şemayı seçer.

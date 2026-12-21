@@ -2,6 +2,7 @@ import express from 'express';
 import { createErrorHandler, createRequestLogger, notFoundHandler } from '@paymentsim/http';
 import { createHealthRouter } from './routes/health.routes.js';
 import { createPaymentIntentRouter } from './routes/payment-intent.routes.js';
+import { createRefundRouter } from './routes/refund.routes.js';
 
 /**
  * Express uygulamasını kurar ama dinlemeye başlamaz (listen main.js'te).
@@ -20,6 +21,14 @@ export function createApp({ logger, config, container }) {
     createPaymentIntentRouter({
       internalToken: config.INTERNAL_TOKEN,
       paymentIntentController: container.paymentIntentController,
+    }),
+  );
+
+  app.use(
+    '/refunds',
+    createRefundRouter({
+      internalToken: config.INTERNAL_TOKEN,
+      refundController: container.refundController,
     }),
   );
 

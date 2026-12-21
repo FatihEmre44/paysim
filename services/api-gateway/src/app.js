@@ -15,6 +15,8 @@ import { createRateLimiter } from './rate-limit.js';
  *   POST /v1/payment-intents/:id/confirm EVET    kafe başına 100/dk →  payment-service
  *   POST /v1/payment-intents/:id/capture EVET    kafe başına 100/dk →  payment-service
  *   POST /v1/payment-intents/:id/cancel  EVET    kafe başına 100/dk →  payment-service
+ *   POST /v1/refunds                   EVET      kafe başına 100/dk →  payment-service
+ *   GET  /v1/refunds/:id               EVET      kafe başına 100/dk →  payment-service
  *   GET  /playground                   hayır     yok               →  test arayüzü (SADECE geliştirmede)
  *
  * Burada OLMAYAN hiçbir yol dışarıya açık değildir. Örneğin account-service'in
@@ -74,6 +76,8 @@ export function createApp({ logger, config, redis, requireApiKey }) {
   app.post('/v1/payment-intents/:id/confirm', requireApiKey, merchantLimit, paymentProxy);
   app.post('/v1/payment-intents/:id/capture', requireApiKey, merchantLimit, paymentProxy);
   app.post('/v1/payment-intents/:id/cancel', requireApiKey, merchantLimit, paymentProxy);
+  app.post('/v1/refunds', requireApiKey, merchantLimit, paymentProxy);
+  app.get('/v1/refunds/:id', requireApiKey, merchantLimit, paymentProxy);
 
   // Test arayüzü (playground/index.html): http://localhost:3000/playground
   // SADECE geliştirmede. Production'da bu yol hiç yok → 404 (dışarıya açık test sayfası olmamalı).

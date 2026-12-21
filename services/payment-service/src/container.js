@@ -2,14 +2,18 @@ import { Topics } from '@paymentsim/events';
 import { createKafka } from '@paymentsim/kafka';
 import { createBankClient } from './clients/bank-client.js';
 import { createPaymentIntentController } from './controllers/payment-intent.controller.js';
+import { createRefundController } from './controllers/refund.controller.js';
 import { createIdempotency } from './lib/idempotency.js';
 import { createOutboxRepository } from './repositories/outbox.repository.js';
 import { createPaymentIntentRepository } from './repositories/payment-intent.repository.js';
+import { createRefundRepository } from './repositories/refund.repository.js';
 import { createPaymentIntentService } from './services/payment-intent.service.js';
+import { createRefundService } from './services/refund.service.js';
 import { createBankSync } from './workers/bank-sync.js';
 import { createCaptureExpirer } from './workers/capture-expirer.js';
 import { createOutboxRelay } from './workers/outbox-relay.js';
 import { createReconciler } from './workers/reconciler.js';
+import { createRefundSender } from './workers/refund-sender.js';
 
 /**
  * Parçaları birbirine bağladığımız tek yer.
@@ -44,6 +48,24 @@ export function createContainer({ prisma, logger, config }) {
   });
   const paymentIntentController = createPaymentIntentController({ paymentIntentService });
 
+  // İadeleri bankaya gönderir; banka kapalıysa 30 sn'de bir tekrar dener
+  const refundRepository = createRefundRepository(prisma);
+  const refundSender = createRefundSender({
+    refundRepository,
+    outboxRepository,
+    transaction: (fn) => prisma.$transaction(fn),
+    bankClient,
+    logger: logger.child({ component: 'refund-sender' }),
+  });
+  const refundService = createRefundService({
+    refundRepository,
+    paymentIntentRepository,
+    refundSender,
+    idempotency,
+    logger,
+  });
+  const refundController = createRefundController({ refundService });
+
   // Postacı: outbox'taki mektupları Kafka'ya götürür (main.js başlatır/durdurur)
   const kafka = createKafka({ brokers: config.KAFKA_BROKERS, clientId: 'payment-service', logger });
   const outboxRelay = createOutboxRelay({
@@ -68,5 +90,13 @@ export function createContainer({ prisma, logger, config }) {
     logger: logger.child({ component: 'capture-expirer' }),
   });
 
-  return { paymentIntentController, outboxRelay, reconciler, bankSync, captureExpirer };
+  return {
+    paymentIntentController,
+    refundController,
+    outboxRelay,
+    reconciler,
+    bankSync,
+    captureExpirer,
+    refundSender,
+  };
 }

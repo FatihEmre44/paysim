@@ -21,8 +21,8 @@ export function createPaymentIntentRepository(prisma) {
      * Başka kafenin ödemesi istenirse sonuç, hiç olmayan bir ödemeyle AYNI: null.
      * Böylece "bu ödeme var ama senin değil" bilgisi hiçbir yerde ortaya çıkmıyor.
      */
-    async findForMerchant(id, merchantId) {
-      return prisma.paymentIntent.findFirst({ where: { id, merchantId } });
+    async findForMerchant(id, merchantId, db = prisma) {
+      return db.paymentIntent.findFirst({ where: { id, merchantId } });
     },
 
     /**

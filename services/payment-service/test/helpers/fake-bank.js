@@ -64,5 +64,11 @@ export function createFakeBank(script) {
       const { authorizationId } = answer({ action: 'void', reference });
       return { authorizationId, status: 'released' };
     },
+
+    // İade: 'approve' → yapıldı, 'decline:x' → kesin ret
+    async refund(request) {
+      const { approved, declineCode } = answer({ action: 'refund', ...request });
+      return { bankRefundId: `bref_test_${calls.length}`, approved, declineCode };
+    },
   };
 }

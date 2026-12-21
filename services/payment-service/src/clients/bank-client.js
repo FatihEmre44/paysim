@@ -102,6 +102,20 @@ export function createBankClient({ baseUrl, internalToken }) {
     },
 
     /**
+     * Çekilmiş paranın `amount` kadarını karta geri ver.
+     *   reference: hangi çekim (att_...), refundId: hangi iade (ref_...)
+     *   → { approved: true,  bankRefundId }
+     *   → { approved: false, bankRefundId, declineCode }   kesin ret, tekrar denemek işe yaramaz
+     * Aynı refundId tekrar gönderilirse banka iadeyi TEKRAR yapmaz, ilk cevabı verir.
+     */
+    async refund({ reference, refundId, amount }) {
+      return post(`/internal/authorizations/${encodeURIComponent(reference)}/refunds`, {
+        refundId,
+        amount,
+      });
+    },
+
+    /**
      * RECONCILIATION: "Bu reference'a ne oldu?"
      *   → { approved: true,  authorizationId }                 para çekilmiş
      *   → { approved: false, authorizationId, declineCode }    çekilmemiş

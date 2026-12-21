@@ -29,6 +29,8 @@ container.reconciler.start();
 // Süresi dolan blokeleri iptal eden ve capture/void'leri bankaya ileten işçiler
 container.captureExpirer.start();
 container.bankSync.start();
+// Bekleyen iadeleri bankaya gönderen işçi
+container.refundSender.start();
 
 // Graceful shutdown — account-service'teki ile aynı mantık
 function shutdown(signal) {
@@ -41,6 +43,7 @@ function shutdown(signal) {
     await container.reconciler.stop();
     await container.captureExpirer.stop();
     await container.bankSync.stop();
+    await container.refundSender.stop();
     await container.outboxRelay.stop();
     await prisma.$disconnect();
     logger.info('kapandı');

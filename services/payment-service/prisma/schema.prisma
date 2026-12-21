@@ -81,10 +81,15 @@ model PaymentIntent {
   // Bankaya iletilmeyi bekleyen iş (capture / void). null = bekleyen bir şey yok.
   pendingBankAction BankAction? @map("pending_bank_action")
 
+  // İadelere AYRILAN toplam (kuruş): yapılmış + bankada bekleyen iadeler. amount'u geçemez.
+  // Banka bir iadeyi kesin reddederse o kadarı geri düşülür.
+  amountRefunded BigInt @default(0) @map("amount_refunded")
+
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
   updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   attempts PaymentAttempt[] // bir ödemenin birden fazla denemesi olabilir
+  refunds  Refund[] // kısmi iade olabildiği için birden fazla
 
   // Kafe kendi ödemelerini sorgulayacak → merchant_id'ye göre hızlı arama
   @@index([merchantId])
@@ -125,6 +130,36 @@ model PaymentAttempt {
 
   @@index([paymentIntentId])
   @@map("payment_attempts")
+}
+
+enum RefundStatus {
+  pending // payı ayrıldı, bankanın cevabı bekleniyor (banka kapalıysa refund-sender tekrar dener)
+  succeeded
+  failed // banka kesin reddetti, ayrılan pay geri bırakıldı
+
+  @@map("refund_status")
+}
+
+// Her iade = bir satır. Ödeme "succeeded" kalır; ne kadarının iade edildiği amountRefunded'da.
+model Refund {
+  id              String @id // "ref_..." — bankaya refundId olarak da bu gidiyor (iki kez iade olmaz)
+  paymentIntentId String @map("payment_intent_id")
+
+  amount BigInt // kuruş
+  status RefundStatus @default(pending)
+
+  failureCode  String? @map("failure_code") // bankanın ret kodu (yapıldıysa boş)
+  bankRefundId String? @map("bank_refund_id") // bankanın verdiği "bref_..."
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  paymentIntent PaymentIntent @relation(fields: [paymentIntentId], references: [id])
+
+  @@index([paymentIntentId])
+  // Bankaya gönderilmeyi bekleyenleri bulmak için (refund-sender)
+  @@index([status, createdAt])
+  @@map("refunds")
 }
 
 // Idempotency-Key kayıtları: "bu etiketle gelen isteğe şu cevabı vermiştik"
