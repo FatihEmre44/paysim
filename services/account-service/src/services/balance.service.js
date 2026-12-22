@@ -14,9 +14,13 @@ function isUniqueViolation(err) {
   return err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002';
 }
 
+// Ödemenin parası bu kadar süre sonra kullanılabilir olur (T+1: tam 24 saat)
+export const SETTLEMENT_DELAY_MS = 24 * 60 * 60 * 1000;
+
 export function createBalanceService({
   balanceRepository,
   processedMessageRepository,
+  settlementRepository,
   transaction,
 }) {
   return {
@@ -38,11 +42,31 @@ export function createBalanceService({
     },
 
     /**
-     * Kafka'dan PaymentSucceeded mektubu geldi → kafenin bakiyesini artır.
+     * Kafka'dan PaymentSucceeded mektubu geldi → para PENDING'e girer + settlement satırı yazılır.
+     * 24 saat sonra settlement işçisi available'a taşır.
      *   payload: { paymentIntentId, merchantId, amount, currency }
+     *
+     * Süre, mektubun işlendiği andan değil ödemenin olduğu andan (occurredAt) sayılır:
+     * Kafka 2 saat kapalı kalsa bile para ödemeden 24 saat sonra serbest kalır.
      */
     async applyPaymentSucceeded(event) {
-      return applyOnce(event, balanceRepository.credit);
+      const { paymentIntentId, merchantId, amount } = event.payload;
+
+      return applyOnce(event, async (tx) => {
+        const credited = await balanceRepository.creditPending(merchantId, amount, tx);
+        if (!credited) return false; // kafe yok
+
+        await settlementRepository.create(
+          {
+            paymentIntentId,
+            merchantId,
+            amount,
+            availableAt: new Date(new Date(event.occurredAt).getTime() + SETTLEMENT_DELAY_MS),
+          },
+          tx,
+        );
+        return true;
+      });
     },
 
     /**
@@ -51,13 +75,38 @@ export function createBalanceService({
      *   amount = iade edilen tutar (kısmi iadede ödemenin tamamı değil)
      */
     async applyPaymentRefunded(event) {
-      return applyOnce(event, balanceRepository.debit);
+      const { merchantId, amount } = event.payload;
+      // İade AVAILABLE'dan düşer (para yoldayken bile; eksiye inebilir, settlement'ta kapanır)
+      return applyOnce(event, (tx) => balanceRepository.debit(merchantId, amount, tx));
+    },
+
+    /**
+     * SETTLEMENT: tek bir satırın parasını pending'den available'a taşı.
+     *   settlement = { paymentIntentId, merchantId, amount, ... }  (settlementRepository.findDue'dan)
+     *
+     * İki iş TEK pakette (arada çökerse ya para kaybolur ya iki kez taşınır):
+     *   1. satırı "settled" yap — başka bir işçi önce yaptıysa DUR, hiçbir şey taşıma
+     *   2. bakiyede pending → available (kafenin satırı yoksa throw → paket geri alınır,
+     *      satır pending kalır, sonraki turda tekrar denenir)
+     *
+     * Döner: true → bu çağrı taşıdı, false → başka bir işçi önce taşımış
+     */
+    async settle(settlement) {
+      const { paymentIntentId, merchantId, amount } = settlement;
+      return await transaction(async (tx) => {
+        const marked = await settlementRepository.markSettled(paymentIntentId, tx);
+        if (!marked) return false; // başkası benden önce taşıdı
+
+        const moved = await balanceRepository.movePendingToAvailable(merchantId, amount, tx);
+        if (!moved) throw new MerchantNotFoundError(merchantId); // kafe yok → paket geri alınır
+        return true;
+      });
     },
   };
 
   /**
    * Mektubu BİR kez uygula: inbox kaydı + bakiye değişikliği tek pakette.
-   * changeBalance: credit (artır) ya da debit (düşür) → (merchantId, amount, tx) => true / false
+   * changeBalance(tx): bakiyeyi değiştiren iş → true / false (false = kafenin bakiye satırı yok)
    *
    * Döner (consumer buna göre davranır):
    *   'applied'            → bakiye değişti
@@ -72,7 +121,7 @@ export function createBalanceService({
         await processedMessageRepository.add({ eventId: event.eventId, type: event.type }, tx);
 
         // 2. bakiyeyi değiştir (false → kafenin bakiye satırı yok)
-        const changed = await changeBalance(event.payload.merchantId, event.payload.amount, tx);
+        const changed = await changeBalance(tx);
 
         // 3. kafe yoksa throw → paket geri alınır, 1'deki inbox kaydı da silinir.
         //    Böylece mektup bozuk mektup kutusundan sonra tekrar işlenebilir.
@@ -81,7 +130,8 @@ export function createBalanceService({
       return 'applied';
     } catch (err) {
       // Paketin DIŞINDA: neden başarısız olduğunu ayıkla
-      if (isUniqueViolation(err)) return 'duplicate'; // mektup tekrar gelmiş
+      // mektup tekrar gelmiş (inbox) ya da aynı ödeme için 2. mektup (settlements satırı zaten var)
+      if (isUniqueViolation(err)) return 'duplicate';
       if (err instanceof MerchantNotFoundError) return 'merchant_not_found';
       throw err; // beklenmeyen hata (veritabanı kapalı vs.) → consumer 5 sn sonra tekrar dener
     }

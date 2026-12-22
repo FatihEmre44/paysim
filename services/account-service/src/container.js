@@ -6,10 +6,12 @@ import { createApiKeyRepository } from './repositories/api-key.repository.js';
 import { createBalanceRepository } from './repositories/balance.repository.js';
 import { createMerchantRepository } from './repositories/merchant.repository.js';
 import { createProcessedMessageRepository } from './repositories/processed-message.repository.js';
+import { createSettlementRepository } from './repositories/settlement.repository.js';
 import { createApiKeyService } from './services/api-key.service.js';
 import { createBalanceService } from './services/balance.service.js';
 import { createMerchantService } from './services/merchant.service.js';
 import { createPaymentEventsConsumer } from './workers/payment-events.consumer.js';
+import { createSettlementWorker } from './workers/settlement.worker.js';
 
 /**
  * Bütün parçaları birbirine bağladığımız TEK yer.
@@ -34,9 +36,11 @@ export function createContainer({ prisma, logger, config }) {
   // bakiye
   const balanceRepository = createBalanceRepository(prisma);
   const processedMessageRepository = createProcessedMessageRepository(prisma);
+  const settlementRepository = createSettlementRepository(prisma);
   const balanceService = createBalanceService({
     balanceRepository,
     processedMessageRepository,
+    settlementRepository,
     transaction: (fn) => prisma.$transaction(fn),
   });
   const balanceController = createBalanceController({ balanceService });
@@ -49,5 +53,18 @@ export function createContainer({ prisma, logger, config }) {
     logger: logger.child({ component: 'payment-events-consumer' }),
   });
 
-  return { merchantController, apiKeyController, balanceController, paymentEventsConsumer };
+  // Vakti gelen parayı pending'den available'a taşır (main.js başlatır/durdurur)
+  const settlementWorker = createSettlementWorker({
+    settlementRepository,
+    balanceService,
+    logger: logger.child({ component: 'settlement' }),
+  });
+
+  return {
+    merchantController,
+    apiKeyController,
+    balanceController,
+    paymentEventsConsumer,
+    settlementWorker,
+  };
 }

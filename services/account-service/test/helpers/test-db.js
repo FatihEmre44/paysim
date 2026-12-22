@@ -32,8 +32,8 @@ export async function resetDatabase(prisma) {
     throw new Error(`resetDatabase sadece ${TEST_DB_NAME} üzerinde çalışır, bağlı olunan: ${db}`);
   }
 
-  // CASCADE: merchants'a bağlı tablolar (balances, api_keys) da boşalır
-  await prisma.$executeRaw`TRUNCATE merchants, processed_messages CASCADE`;
+  // CASCADE: merchants'a bağlı tablolar (balances, api_keys, settlements) da boşalır
+  await prisma.$executeRaw`TRUNCATE merchants, processed_messages, settlements CASCADE`;
 }
 
 // Bakiye satırıyla birlikte bir test kafesi oluşturur, id'sini döner

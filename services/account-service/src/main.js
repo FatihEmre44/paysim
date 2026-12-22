@@ -30,6 +30,8 @@ const server = app.listen(config.PORT, (err) => {
 
 // Ödeme mektuplarını dinlemeye başla. Kafka kapalıysa beklemiyoruz: API açılır, consumer tekrar dener.
 container.paymentEventsConsumer.start();
+// Settlement: 3 dakikada bir vakti gelen parayı available'a taşır
+container.settlementWorker.start();
 
 /**
  * Graceful shutdown (nazikçe kapanma):
@@ -40,8 +42,9 @@ function shutdown(signal) {
   logger.info(`${signal} alındı, kapanıyor...`);
 
   server.close(async () => {
-    // Sıra önemli: önce consumer (veritabanını kullanıyor), sonra veritabanı
+    // Sıra önemli: önce işçiler (veritabanını kullanıyorlar), sonra veritabanı
     await container.paymentEventsConsumer.stop();
+    await container.settlementWorker.stop();
     await prisma.$disconnect(); // veritabanı bağlantılarını düzgünce kapat
     logger.info('kapandı');
     process.exit(0); // 0 = "sorunsuz kapandım"

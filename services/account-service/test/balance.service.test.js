@@ -10,17 +10,23 @@ import { randomUUID } from 'node:crypto';
 import { after, before, beforeEach, describe, it } from 'node:test';
 import { createBalanceRepository } from '../src/repositories/balance.repository.js';
 import { createProcessedMessageRepository } from '../src/repositories/processed-message.repository.js';
+import { createSettlementRepository } from '../src/repositories/settlement.repository.js';
 import { createBalanceService } from '../src/services/balance.service.js';
 import { createMerchant, createTestPrisma, resetDatabase } from './helpers/test-db.js';
 
 // Kafka'dan gelen mektubun aynısı (packages/events'teki PaymentSucceeded zarfı)
-function paymentSucceeded({ merchantId, amount, eventId = randomUUID() }) {
+function paymentSucceeded({ merchantId, amount, eventId = randomUUID(), paymentIntentId }) {
   return {
     eventId,
     type: 'PaymentSucceeded',
     version: 1,
     occurredAt: new Date().toISOString(),
-    payload: { paymentIntentId: 'pi_test', merchantId, amount, currency: 'TRY' },
+    payload: {
+      paymentIntentId: paymentIntentId ?? `pi_${eventId}`,
+      merchantId,
+      amount,
+      currency: 'TRY',
+    },
   };
 }
 
@@ -51,6 +57,7 @@ describe('ödeme mektupları → bakiye', () => {
     balanceService = createBalanceService({
       balanceRepository: createBalanceRepository(prisma),
       processedMessageRepository: createProcessedMessageRepository(prisma),
+      settlementRepository: createSettlementRepository(prisma),
       transaction: (fn) => prisma.$transaction(fn),
     });
   });
@@ -65,8 +72,13 @@ describe('ödeme mektupları → bakiye', () => {
     const { available } = await balanceService.getBalance(merchantId);
     return available;
   }
+  // Ödemenin parası önce buraya girer, 24 saat sonra available'a geçer (settlement.test.js)
+  async function pendingOf(merchantId) {
+    const { pending } = await balanceService.getBalance(merchantId);
+    return pending;
+  }
 
-  it('ilk mektup → bakiye artar', async () => {
+  it('ilk mektup → para pending’e girer (24 saat sonra kullanılabilir)', async () => {
     const merchantId = await createMerchant(prisma);
 
     const result = await balanceService.applyPaymentSucceeded(
@@ -74,7 +86,8 @@ describe('ödeme mektupları → bakiye', () => {
     );
 
     assert.equal(result, 'applied');
-    assert.equal(await balanceOf(merchantId), 4250);
+    assert.equal(await pendingOf(merchantId), 4250);
+    assert.equal(await balanceOf(merchantId), 0, 'henüz kullanılamaz');
   });
 
   it('aynı mektup 2. kez gelirse → duplicate, bakiye BİR kez artar', async () => {
@@ -84,7 +97,7 @@ describe('ödeme mektupları → bakiye', () => {
     assert.equal(await balanceService.applyPaymentSucceeded(event), 'applied');
     assert.equal(await balanceService.applyPaymentSucceeded(event), 'duplicate');
 
-    assert.equal(await balanceOf(merchantId), 4250); // 8500 DEĞİL
+    assert.equal(await pendingOf(merchantId), 4250); // 8500 DEĞİL
     assert.equal(await prisma.processedMessage.count(), 1);
   });
 
@@ -95,7 +108,7 @@ describe('ödeme mektupları → bakiye', () => {
     await balanceService.applyPaymentSucceeded(paymentSucceeded({ merchantId, amount: 4250 }));
     await balanceService.applyPaymentSucceeded(paymentSucceeded({ merchantId, amount: 4250 }));
 
-    assert.equal(await balanceOf(merchantId), 8500);
+    assert.equal(await pendingOf(merchantId), 8500);
   });
 
   it('aynı mektup AYNI ANDA 2 kez gelirse → yine BİR kez artar', async () => {
@@ -111,7 +124,7 @@ describe('ödeme mektupları → bakiye', () => {
 
     // Hangisinin önce bittiği belli değil → sıralayıp karşılaştır
     assert.deepEqual(results.toSorted(), ['applied', 'duplicate']);
-    assert.equal(await balanceOf(merchantId), 4250);
+    assert.equal(await pendingOf(merchantId), 4250);
   });
 
   it('bilinmeyen kafe → merchant_not_found, inbox kaydı da geri alınır', async () => {
@@ -130,7 +143,7 @@ describe('ödeme mektupları → bakiye', () => {
     assert.equal(await prisma.processedMessage.count(), 0);
   });
 
-  it('iade mektubu → bakiye iade tutarı kadar düşer', async () => {
+  it('iade mektubu → AVAILABLE iade tutarı kadar düşer (para yoldayken bile)', async () => {
     const merchantId = await createMerchant(prisma);
     await balanceService.applyPaymentSucceeded(paymentSucceeded({ merchantId, amount: 10000 }));
 
@@ -139,7 +152,8 @@ describe('ödeme mektupları → bakiye', () => {
     );
 
     assert.equal(result, 'applied');
-    assert.equal(await balanceOf(merchantId), 7000);
+    assert.equal(await balanceOf(merchantId), -3000, 'settlement’ta 100 gelince 70 olacak');
+    assert.equal(await pendingOf(merchantId), 10000);
   });
 
   it('bakiye yetmezse iade yine işlenir → bakiye EKSİYE düşer (kafenin borcu)', async () => {

@@ -24,8 +24,9 @@ model Merchant {
   email     String   @unique // aynı e-postayla ikinci hesap açılamaz
   createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
 
-  apiKeys ApiKey[] // bir merchant'ın birden fazla key'i olabilir
-  balance Balance? // her merchant'ın bir bakiye satırı var
+  apiKeys     ApiKey[] // bir merchant'ın birden fazla key'i olabilir
+  balance     Balance? // her merchant'ın bir bakiye satırı var
+  settlements Settlement[]
 
   @@map("merchants")
 }
@@ -49,12 +50,43 @@ model ApiKey {
 model Balance {
   merchantId String   @id @map("merchant_id")
   available  BigInt   @default(0) // kullanılabilir bakiye
-  pending    BigInt   @default(0) // bekleyen bakiye (Faz 2'de settlement ile kullanılacak)
+  pending    BigInt   @default(0) // yolda olan para: ödemeden 24 saat sonra available'a geçer
   updatedAt  DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
 
   merchant Merchant @relation(fields: [merchantId], references: [id])
 
   @@map("balances")
+}
+
+enum SettlementStatus {
+  pending // para yolda (bakiyede "pending"), henüz kullanılamaz
+  settled // available'a taşındı
+
+  @@map("settlement_status")
+}
+
+// SETTLEMENT: her başarılı ödemenin parası önce "pending"e girer, 24 saat sonra "available"a geçer.
+// Tek bir pending sayısı yetmez: 150 TL'nin hangi kısmının vakti geldiğini bilemezdik.
+// O yüzden her ödeme ayrı satır: ne kadar, ne zaman serbest kalacak.
+model Settlement {
+  // Bir ödeme = bir satır. Aynı ödeme için ikinci mektup gelirse (farklı eventId'yle bile)
+  // ikinci satır yazılamaz → bakiye iki kez artmaz.
+  paymentIntentId String @id @map("payment_intent_id")
+
+  merchantId  String           @map("merchant_id")
+  amount      BigInt // kuruş
+  availableAt DateTime         @map("available_at") @db.Timestamptz(3) // ödemeden tam 24 saat sonra
+  status      SettlementStatus @default(pending)
+  settledAt   DateTime?        @map("settled_at") @db.Timestamptz(3)
+
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  merchant Merchant @relation(fields: [merchantId], references: [id])
+
+  // İşçinin sorusu: "vakti gelmiş VE hâlâ pending olanlar" → bu iki alana göre arama
+  @@index([status, availableAt])
+  @@index([merchantId])
+  @@map("settlements")
 }
 
 // INBOX: Kafka'dan gelip İŞLENMİŞ mektuplar. Aynı mektup ikinci kez gelirse (en az bir kez teslimat)
